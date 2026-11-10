@@ -163,7 +163,8 @@ public class ClipStore {
             outbox.topic = gateway.getTopics().getRecords();
             outbox.recordKey = job.vehicleId;
             outbox.headers = json.write(Map.of("vehicle_id", job.vehicleId, "boot_id", "clip-" + job.id,
-                    "seq", "0", "kind", "RECORD_KIND_SEGMENT_REF", "producer_origin", "clip-upload"));
+                    "seq", "0", "kind", "RECORD_KIND_SEGMENT_REF", "producer_origin", "clip-upload",
+                    "payload_format", "protobuf-v1"));
             outbox.payload = encoder.encode(job, json.read(job.metadata), digest);
             outbox.createdAt = now();
             em.persist(outbox);

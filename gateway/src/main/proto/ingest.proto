@@ -18,6 +18,9 @@ service Ingest {
   //   x-vehicle-id : 차량이 주장하는 ID. 인증서와 대조된다
   //   x-boot-id    : 이 스트림을 여는 WAL 세션의 boot_id (ULID)
   rpc Stream(stream IngestRecord) returns (stream Ack);
+
+  // The versioned RPC keeps typed clients isolated from gateways with the older wire contract.
+  rpc StreamTelemetry(stream IngestRecord) returns (stream Ack);
 }
 
 message IngestRecord {
@@ -34,9 +37,122 @@ message IngestRecord {
   //   WAL 2 (PERCEPTION)  → RECORD_KIND_PERCEPTION  (3)
   RecordKind kind = 2;
 
-  // Avro 인코딩된 레코드 본문. 게이트웨이는 열어보지 않는다 —
-  // 스키마에 결합되지 않아야 새 채널 추가가 게이트웨이 배포를 요구하지 않는다.
-  bytes payload = 3;
+  reserved 3;
+
+  oneof body {
+    VehicleSignal signal = 4;
+    PerceptionObject perception = 5;
+    SegmentRef segment_ref = 6;
+  }
+}
+
+// Shared by the MQTT batch, gRPC stream and Kafka record values.
+message VehicleSignal {
+  string scene_id = 1;
+  string channel = 2;
+  int64 sensor_time = 3; // Epoch microseconds.
+  int64 log_time = 4; // Epoch microseconds.
+  map<string, double> values_num = 5;
+  map<string, DoubleVector> values_vec = 6;
+  map<string, string> values_str = 7;
+}
+
+message DoubleVector {
+  repeated double values = 1;
+}
+
+message PerceptionObject {
+  string scene_id = 1;
+  string sample_id = 2;
+  int64 sensor_time = 3; // Epoch microseconds.
+  string track_id = 4;
+  string category = 5;
+  optional string attribute = 6;
+  double center_x = 7;
+  double center_y = 8;
+  double center_z = 9;
+  double size_w = 10;
+  double size_l = 11;
+  double size_h = 12;
+  double rot_w = 13;
+  double rot_x = 14;
+  double rot_y = 15;
+  double rot_z = 16;
+  string visibility = 17;
+  int32 num_lidar_pts = 18;
+  int32 num_radar_pts = 19;
+}
+
+message MqttTelemetryBatch {
+  string vehicle_id = 1;
+  string boot_id = 2;
+  string stream = 3;
+  repeated MqttTelemetryRecord records = 4;
+}
+
+message MqttTelemetryRecord {
+  uint64 seq = 1;
+  uint32 report_interval_ms = 2;
+  oneof body {
+    VehicleSignal signal = 3;
+    PerceptionObject perception = 4;
+  }
+}
+
+message SegmentRef {
+  enum State {
+    STATE_UNSPECIFIED = 0;
+    UPLOADED = 1;
+    DROPPED = 2;
+  }
+
+  string segment_id = 1;
+  optional string scene_id = 2;
+  string blob_uri = 3;
+  int64 t_start = 4; // Epoch microseconds.
+  int64 t_end = 5; // Epoch microseconds.
+  repeated string sensor_channels = 6;
+  int64 size_bytes = 7;
+  string checksum = 8;
+  int32 sample_count = 9;
+  State state = 10;
+  optional string drop_reason = 11;
+  map<string, string> calibration = 12;
+}
+
+message DlqEnvelope {
+  enum ErrorClass {
+    ERROR_CLASS_UNSPECIFIED = 0;
+    PARSE_FAILURE = 1;
+    SCHEMA_VALIDATION_FAILURE = 2;
+    BUSINESS_RULE_FAILURE = 3;
+    SINK_WRITE_FAILURE = 4;
+  }
+
+  message KafkaHeader {
+    string key = 1;
+    optional bytes value = 2;
+  }
+
+  optional bytes original_payload = 1;
+  ErrorClass error_class = 2;
+  string error_detail = 3;
+  string source_subscription = 4;
+  string pipeline_step = 5;
+  int64 processing_time = 6; // Epoch microseconds.
+  int32 attempt = 7;
+  int32 format_version = 8;
+  optional int32 source_partition = 9;
+  optional int64 source_offset = 10;
+  optional bytes source_key = 11;
+  repeated KafkaHeader source_headers = 12;
+  optional string vehicle_id = 13;
+  optional string boot_id = 14;
+  optional string source_boot_id = 15;
+  optional int64 seq = 16;
+  optional string kind = 17;
+  optional string stream_id = 18;
+  optional int64 report_interval_ms = 19;
 }
 
 enum RecordKind {

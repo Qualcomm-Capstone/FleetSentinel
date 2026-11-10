@@ -3,6 +3,7 @@ import threading
 import uuid
 
 from .mqtt_contract import Batch, ack_for, canonical
+from .telemetry_codec import protobuf_bytes
 
 
 class Bridge:
@@ -43,8 +44,9 @@ class Bridge:
                        ("source_boot_id", batch.boot_id.encode()), ("stream_id", batch.stream.encode()),
                        ("seq", str(record.seq).encode()), ("kind", f"RECORD_KIND_{record.kind.upper()}".encode()),
                        ("report_interval_ms", str(record.report_interval_ms).encode())]
+            headers.append(("payload_format", b"protobuf-v1"))
             try:
-                self.kafka.send(self.topic, batch.vehicle_id.encode(), record.payload, headers,
+                self.kafka.send(self.topic, batch.vehicle_id.encode(), protobuf_bytes(record.payload), headers,
                                 lambda error, i=index: complete(i, error))
             except Exception as exc:
                 complete(index, exc)

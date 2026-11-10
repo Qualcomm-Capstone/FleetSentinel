@@ -32,6 +32,7 @@ from typing import Callable, Iterator, Optional
 import grpc
 
 from .proto import ingest_pb2, ingest_pb2_grpc
+from .telemetry_codec import is_protobuf, protobuf_bytes
 from .wal import KIND_SEGMENT_REF, KIND_SIGNAL
 
 __all__ = [
@@ -180,12 +181,21 @@ class GrpcTransport:
             # 조용히 UNSPECIFIED로 보내면 게이트웨이가 거절하고 그 레코드만 사라진다.
             # 스트림을 열기 전에 검증해 잘못된 입력이 네트워크 상태를 만들지 않게 한다.
             raise ValueError(f"매핑되지 않은 WAL kind: {kind}")
+        if not is_protobuf(payload):
+            raise ValueError("expected a local Protobuf WAL record")
+        record = ingest_pb2.IngestRecord(seq=seq, kind=wire_kind)
+        wire = protobuf_bytes(payload)
+        if kind == KIND_SIGNAL:
+            record.signal.CopyFrom(ingest_pb2.VehicleSignal.FromString(wire))
+        elif kind == KIND_PERCEPTION:
+            record.perception.CopyFrom(ingest_pb2.PerceptionObject.FromString(wire))
+        else:
+            record.segment_ref.CopyFrom(ingest_pb2.SegmentRef.FromString(wire))
         if not self._started:
             self.start(boot_id)
         elif self._boot_id is not None and boot_id != self._boot_id:
             raise RuntimeError("하나의 transport에서 boot_id를 바꿀 수 없다")
 
-        record = ingest_pb2.IngestRecord(seq=seq, kind=wire_kind, payload=payload)
         with self._condition:
             while len(self._pending) >= self._queue_size and not self._closed.is_set():
                 self._condition.wait(timeout=0.1)
@@ -248,7 +258,7 @@ class GrpcTransport:
                 ("x-boot-id", self._boot_id),
             )
             try:
-                responses = self._stub.Stream(
+                responses = self._stub.StreamTelemetry(
                     self._drain_pending(generation),
                     metadata=metadata,
                     wait_for_ready=True,

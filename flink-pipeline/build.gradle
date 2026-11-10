@@ -1,5 +1,6 @@
 plugins {
     id 'com.gradleup.shadow'
+    id 'com.google.protobuf'
 }
 
 // The deployed Flink image is Java 17; keep both compilation and tests on that JVM.
@@ -20,9 +21,8 @@ dependencies {
     compileOnly 'org.slf4j:slf4j-api:2.0.13'
 
     implementation 'org.apache.flink:flink-connector-kafka:4.0.1-2.0'
-    implementation 'org.apache.flink:flink-connector-jdbc-core:4.0.0-2.0'
     implementation 'com.clickhouse:clickhouse-jdbc:0.9.0:all'
-    implementation 'org.apache.avro:avro:1.12.0'
+    implementation 'com.google.protobuf:protobuf-java:4.33.4'
     implementation 'com.fasterxml.jackson.core:jackson-databind:2.18.4'
 
     testImplementation platform('org.junit:junit-bom:5.10.2')
@@ -35,16 +35,20 @@ dependencies {
     testRuntimeOnly 'org.slf4j:slf4j-simple:2.0.13'
 }
 
-tasks.named('processResources') {
-    from(rootProject.file('schemas')) {
-        include '*.avsc'
-        into 'schemas'
+// Compile the same message definitions as the gateway, without generating gRPC stubs.
+sourceSets.main.proto {
+    srcDir rootProject.file('gateway/src/main/proto')
+    include 'ingest.proto'
+}
+
+protobuf {
+    protoc {
+        artifact = 'com.google.protobuf:protoc:4.33.4'
     }
 }
 
 tasks.named('shadowJar') {
     archiveClassifier = ''
-    // Avro also requests SLF4J transitively; the cluster supplies it at runtime.
     dependencies {
         exclude(dependency('org.slf4j:slf4j-api:.*'))
     }

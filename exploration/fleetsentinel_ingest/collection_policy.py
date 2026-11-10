@@ -1,16 +1,13 @@
-"""Collection decisions use receive time; sensor timestamps remain unchanged in Avro."""
+"""Collection decisions use receive time; sensor timestamps remain unchanged in telemetry."""
 from __future__ import annotations
 
-import io
 import json
 import math
 import time
 from dataclasses import asdict, dataclass, field, replace
-from pathlib import Path
-
-import fastavro
 
 from .mqtt_contract import canonical, identity
+from .telemetry_codec import encode_perception, encode_signal
 
 
 def validate_clip_command(command):
@@ -105,8 +102,6 @@ class Collector:
         self._policy = Policy(**json.loads(saved)) if saved else (policy or Policy())
         self.anomaly_until_ms = int(store.get_meta("anomaly_until_ms") or 0)
         self.last = {}
-        schema = Path(__file__).resolve().parents[2] / "schemas" / "vehicle-signal.avsc"
-        self.schema = fastavro.parse_schema(json.loads(schema.read_text()))
 
     @property
     def policy(self):
@@ -121,9 +116,7 @@ class Collector:
         event_us = row.get("sensor_time")
         if anomaly and (type(event_us) is not int or event_us < 0):
             raise ValueError("anomaly sensor_time must be nonnegative integer microseconds")
-        buf = io.BytesIO()
-        fastavro.schemaless_writer(buf, self.schema, row)
-        payload = buf.getvalue()
+        payload = encode_signal(row)
         with self.store.atomic():
             self.store.record_local(payload, now)
             policy = self.policy

@@ -28,7 +28,7 @@ public final class StoragePipeline {
         SingleOutputStreamOperator<Decoded> decoded = PipelineSupport.decoded(
                 env, parameters, group, "kafka-storage-input");
 
-        decoded.addSink(new ClickHouseSink(
+        PipelineSupport.deduplicate(decoded, parameters).addSink(new ClickHouseSink(
                         parameters.get("clickhouse", "jdbc:ch://localhost:8124/fleet"),
                         parameters.get("clickhouse-user", "fleet"),
                         parameters.get("clickhouse-password", "fleet"),

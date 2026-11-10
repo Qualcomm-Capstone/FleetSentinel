@@ -20,7 +20,6 @@ dependencies {
     implementation 'org.springframework.boot:spring-boot-starter-flyway'
     implementation 'org.flywaydb:flyway-database-postgresql'
     runtimeOnly 'org.postgresql:postgresql'
-    implementation 'org.apache.avro:avro:1.12.0'
     implementation 'org.eclipse.paho:org.eclipse.paho.client.mqttv3:1.2.5'
     implementation 'software.amazon.awssdk:s3:2.54.6'
     implementation 'software.amazon.awssdk:sts:2.54.6'
@@ -33,10 +32,6 @@ dependencies {
     testImplementation 'org.testcontainers:testcontainers-kafka'
     testImplementation 'org.testcontainers:testcontainers-junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
-}
-
-tasks.named('processResources') {
-    from(rootProject.file('schemas/segment-ref.avsc')) { into 'schemas' }
 }
 
 protobuf {

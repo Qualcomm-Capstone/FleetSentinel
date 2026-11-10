@@ -44,6 +44,11 @@ class IngestStub:
                 request_serializer=ingest__pb2.IngestRecord.SerializeToString,
                 response_deserializer=ingest__pb2.Ack.FromString,
                 _registered_method=True)
+        self.StreamTelemetry = channel.stream_stream(
+                '/fleetsentinel.ingest.v1.Ingest/StreamTelemetry',
+                request_serializer=ingest__pb2.IngestRecord.SerializeToString,
+                response_deserializer=ingest__pb2.Ack.FromString,
+                _registered_method=True)
 
 
 class IngestServicer:
@@ -65,11 +70,23 @@ class IngestServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def StreamTelemetry(self, request_iterator, context):
+        """The versioned RPC keeps typed clients isolated from gateways with the older wire contract.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_IngestServicer_to_server(servicer, server):
     rpc_method_handlers = {
             'Stream': grpc.stream_stream_rpc_method_handler(
                     servicer.Stream,
+                    request_deserializer=ingest__pb2.IngestRecord.FromString,
+                    response_serializer=ingest__pb2.Ack.SerializeToString,
+            ),
+            'StreamTelemetry': grpc.stream_stream_rpc_method_handler(
+                    servicer.StreamTelemetry,
                     request_deserializer=ingest__pb2.IngestRecord.FromString,
                     response_serializer=ingest__pb2.Ack.SerializeToString,
             ),
@@ -104,6 +121,33 @@ class Ingest:
             request_iterator,
             target,
             '/fleetsentinel.ingest.v1.Ingest/Stream',
+            ingest__pb2.IngestRecord.SerializeToString,
+            ingest__pb2.Ack.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def StreamTelemetry(request_iterator,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.stream_stream(
+            request_iterator,
+            target,
+            '/fleetsentinel.ingest.v1.Ingest/StreamTelemetry',
             ingest__pb2.IngestRecord.SerializeToString,
             ingest__pb2.Ack.FromString,
             options,

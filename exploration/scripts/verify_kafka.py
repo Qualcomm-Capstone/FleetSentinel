@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Kafka에 실제로 적재된 것을 꺼내 Avro로 디코딩하고 계약과 대조한다.
+"""Kafka에 실제로 적재된 것을 꺼내 디코딩하고 계약과 대조한다.
 
 게이트웨이가 "보냈다"고 말하는 것과 **저장 계층이 실제로 받은 것**은 다른 주장이다.
-이 스크립트는 후자만 본다 — 토픽에서 직접 읽어 `schemas/*.avsc` 로 디코딩하고,
+이 스크립트는 후자만 본다 — 토픽에서 직접 읽어 레코드 형식에 맞게 디코딩하고,
 결번·채널 분포·헤더 정합을 확인한다.
 
 사용:
@@ -14,16 +14,14 @@ from __future__ import annotations
 
 import argparse
 import collections
-import io
-import json
 import sys
 from pathlib import Path
 
-import fastavro
 from confluent_kafka import Consumer, TopicPartition
 
-SCHEMA_DIR = Path(__file__).resolve().parents[2] / "schemas"
-
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from fleetsentinel_ingest.proto import ingest_pb2
+from fleetsentinel_ingest.telemetry_codec import decode_protobuf
 
 def _headers(msg) -> dict:
     return {k: (v.decode() if isinstance(v, (bytes, bytearray)) else v)
@@ -80,22 +78,48 @@ def check_gaps(seqs: list[int]) -> dict:
     }
 
 
+def dlq_identity(payload):
+    """Read the Protobuf DLQ envelope."""
+    row = ingest_pb2.DlqEnvelope.FromString(payload)
+    if row.format_version != 3 or row.error_class == ingest_pb2.DlqEnvelope.ERROR_CLASS_UNSPECIFIED:
+        raise ValueError("unrecognized Protobuf DLQ record")
+    return "protobuf", row.boot_id, ingest_pb2.DlqEnvelope.ErrorClass.Name(row.error_class)
+
+
+def verify_dlq(args):
+    messages, _ = drain(args.brokers, args.topic or "telemetry.dlq", None)
+    counts = collections.Counter()
+    failures = 0
+    for message, _ in messages:
+        try:
+            encoding, boot, error = dlq_identity(message.value())
+        except Exception as e:
+            failures += 1
+            print(f"DLQ 디코딩 실패 partition={message.partition()} offset={message.offset()}: {e}")
+            continue
+        if args.boot_id is None or boot == args.boot_id:
+            counts[encoding, error] += 1
+    for (encoding, error), count in sorted(counts.items()):
+        print(f"{encoding} {error} {count:,}건")
+    print(f"DLQ 레코드 {sum(counts.values()):,}건 · 디코딩 실패 {failures:,}건")
+    return int(bool(failures))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--brokers", default="localhost:29092")
-    ap.add_argument("--topic", default="telemetry.records")
+    ap.add_argument("--topic")
+    ap.add_argument("--dlq", action="store_true", help="Protobuf DLQ 레코드 검사")
     ap.add_argument("--boot-id", default=None,
                     help="이 스트림만 검사한다. 생략하면 토픽 전체")
     ap.add_argument("--vehicle", default=None, help="기대하는 파티션 키")
     ap.add_argument("--expect-signals", type=int, default=None)
     ap.add_argument("--expect-perception", type=int, default=None)
     args = ap.parse_args()
-
-    sig_schema = fastavro.parse_schema(
-        json.loads((SCHEMA_DIR / "vehicle-signal.avsc").read_text()))
-    per_schema = fastavro.parse_schema(
-        json.loads((SCHEMA_DIR / "perception-object.avsc").read_text()))
+    if args.dlq:
+        return verify_dlq(args)
+    args.topic = args.topic or "telemetry.records"
 
     failures: list[str] = []
 
@@ -117,7 +141,9 @@ def main() -> int:
     num_keys, vec_keys, str_keys = set(), set(), set()
     for msg, h in msgs:
         try:
-            rec = fastavro.schemaless_reader(io.BytesIO(msg.value()), sig_schema)
+            if h.get("payload_format") != "protobuf-v1":
+                raise ValueError("expected payload_format=protobuf-v1")
+            rec = decode_protobuf("signal", msg.value())
         except Exception as e:  # noqa: BLE001
             decode_fail += 1
             if decode_fail == 1:
@@ -132,9 +158,9 @@ def main() -> int:
         if rec["log_time"] != rec["sensor_time"]:
             failures.append("재생기는 log_time == sensor_time 이어야 한다")
 
-    print(f"  Avro 디코딩 실패 {decode_fail}건")
+    print(f"  디코딩 실패 {decode_fail}건")
     if decode_fail:
-        failures.append(f"신호 Avro 디코딩 실패 {decode_fail}건")
+        failures.append(f"신호 디코딩 실패 {decode_fail}건")
 
     g = check_gaps(seqs)
     print(f"  seq {g.get('min')}~{g.get('max')} · 결번 {g.get('missing_n')}건 · "
@@ -172,7 +198,9 @@ def main() -> int:
     lidar_zero = 0
     for msg, h in msgs:
         try:
-            rec = fastavro.schemaless_reader(io.BytesIO(msg.value()), per_schema)
+            if h.get("payload_format") != "protobuf-v1":
+                raise ValueError("expected payload_format=protobuf-v1")
+            rec = decode_protobuf("perception", msg.value())
         except Exception:  # noqa: BLE001
             decode_fail += 1
             continue
@@ -182,9 +210,9 @@ def main() -> int:
         if rec["num_lidar_pts"] == 0:
             lidar_zero += 1
 
-    print(f"  Avro 디코딩 실패 {decode_fail}건")
+    print(f"  디코딩 실패 {decode_fail}건")
     if decode_fail:
-        failures.append(f"객체 메타데이터 Avro 디코딩 실패 {decode_fail}건")
+        failures.append(f"객체 메타데이터 디코딩 실패 {decode_fail}건")
     if pseqs:
         print(f"  seq {min(pseqs)}~{max(pseqs)}")
         print(f"  카테고리 {len(cats)}종 · 상위: "
@@ -208,7 +236,7 @@ def main() -> int:
         for f in failures:
             print(f"   · {f}")
         return 1
-    print("✅ Kafka 적재분이 계약과 일치한다 — 결번 0 · 중복 0 · Avro 디코딩 전량 성공")
+    print("✅ Kafka 적재분이 계약과 일치한다 — 결번 0 · 중복 0 · 디코딩 전량 성공")
     return 0
 
 

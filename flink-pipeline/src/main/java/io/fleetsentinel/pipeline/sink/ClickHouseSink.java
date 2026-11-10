@@ -39,6 +39,10 @@ public class ClickHouseSink extends RichSinkFunction<Decoded> implements Checkpo
     private final String password;
     private final int batchSize;
 
+    private enum Flush { batch, checkpoint, close }
+    private record Writes(org.apache.flink.metrics.Counter rows, org.apache.flink.metrics.Counter calls,
+                          org.apache.flink.metrics.Counter nanos, org.apache.flink.metrics.Counter errors) {}
+    private transient java.util.EnumMap<Flush, Writes> writes;
     private transient Connection conn;
     private transient List<Decoded> buffer;
 
@@ -52,11 +56,19 @@ public class ClickHouseSink extends RichSinkFunction<Decoded> implements Checkpo
     @Override
     public void open(OpenContext ctx) throws Exception {
         buffer = new ArrayList<>(batchSize);
+        writes = new java.util.EnumMap<>(Flush.class);
+        for (Flush reason : Flush.values()) {
+            var g = getRuntimeContext().getMetricGroup().addGroup("insert").addGroup("reason", reason.name());
+            writes.put(reason, new Writes(g.counter("rows"), g.counter("calls"), g.counter("nanos"), g.counter("errors")));
+        }
         // Each Flink job has its own classloader; DriverManager's global registry can
         // retain a driver from a previous deployment and hide it from this job.
         var properties = new java.util.Properties();
         properties.setProperty("user", user);
         properties.setProperty("password", password);
+        // Preserve Float64 bits; VALUES text parsing rounds some sensor values.
+        // ClickHouseInsert binds every physical column for this driver's binary writer.
+        properties.setProperty("beta.row_binary_for_simple_insert", "true");
         conn = new com.clickhouse.jdbc.ClickHouseDriver().connect(url, properties);
         if (conn == null) throw new SQLException("Unsupported ClickHouse JDBC URL: " + url);
         conn.setAutoCommit(true);
@@ -67,7 +79,7 @@ public class ClickHouseSink extends RichSinkFunction<Decoded> implements Checkpo
     public void invoke(Decoded value, Context context) throws Exception {
         buffer.add(value);
         if (buffer.size() >= batchSize) {
-            flush();
+            flush(Flush.batch);
         }
     }
 
@@ -76,7 +88,7 @@ public class ClickHouseSink extends RichSinkFunction<Decoded> implements Checkpo
     public void snapshotState(FunctionSnapshotContext context) throws Exception {
         // 여기서 비운다. 안 비우면 버퍼에 남은 것이 다음 체크포인트로 밀리고,
         // 그만큼 복구할 때 다시 흘려야 할 구간이 커진다.
-        flush();
+        flush(Flush.checkpoint);
     }
 
     @Override
@@ -87,7 +99,7 @@ public class ClickHouseSink extends RichSinkFunction<Decoded> implements Checkpo
     @Override
     public void close() throws Exception {
         try {
-            flush();
+            flush(Flush.close);
         } finally {
             if (conn != null) {
                 conn.close();
@@ -95,7 +107,7 @@ public class ClickHouseSink extends RichSinkFunction<Decoded> implements Checkpo
         }
     }
 
-    private void flush() throws SQLException {
+    private void flush(Flush reason) throws SQLException {
         if (buffer.isEmpty()) {
             return;
         }
@@ -103,20 +115,29 @@ public class ClickHouseSink extends RichSinkFunction<Decoded> implements Checkpo
         for (Decoded.Kind kind : Decoded.Kind.values()) {
             List<Decoded> rows = buffer.stream().filter(d -> d.kind() == kind).toList();
             if (!rows.isEmpty()) {
-                insert(kind, rows);
+                insert(kind, rows, writes.get(reason));
             }
         }
         buffer.clear();
     }
 
-    private void insert(Decoded.Kind kind, List<Decoded> rows) throws SQLException {
+    private void insert(Decoded.Kind kind, List<Decoded> rows, Writes metrics) throws SQLException {
         ClickHouseInsert insert = ClickHouseInsert.forKind(kind);
         try (PreparedStatement statement = conn.prepareStatement(insert.sql())) {
             for (Decoded row : rows) {
                 insert.bind(statement, row);
                 statement.addBatch();
             }
-            statement.executeBatch();
+            long start = System.nanoTime();
+            try {
+                statement.executeBatch();
+            } catch (SQLException ex) {
+                metrics.errors().inc();
+                throw ex;
+            }
+            metrics.nanos().inc(System.nanoTime() - start);
+            metrics.calls().inc();
+            metrics.rows().inc(rows.size());
         }
     }
 }

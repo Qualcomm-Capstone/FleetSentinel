@@ -1,5 +1,7 @@
 package io.fleetsentinel.pipeline;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
+
 import io.fleetsentinel.pipeline.dedup.DedupFunction;
 import io.fleetsentinel.pipeline.dedup.SeqWindow;
 import io.fleetsentinel.pipeline.model.Decoded;
@@ -8,6 +10,7 @@ import io.fleetsentinel.pipeline.model.Envelope;
 import io.fleetsentinel.pipeline.transform.DecodeFunction;
 import java.time.Duration;
 import org.apache.flink.api.common.eventtime.WatermarkStrategy;
+import org.apache.kafka.common.header.internals.RecordHeaders;
 import org.apache.flink.api.common.typeinfo.TypeInformation;
 import org.apache.flink.configuration.ExternalizedCheckpointRetention;
 import org.apache.flink.connector.base.DeliveryGuarantee;
@@ -50,7 +53,6 @@ public final class PipelineSupport {
             String consumerGroup,
             String sourceName) {
         String bootstrap = parameters.get("bootstrap", "localhost:29092");
-        int window = parameters.getInt("dedup-window", SeqWindow.DEFAULT_WINDOW);
 
         KafkaSource<Envelope> source = KafkaSource.<Envelope>builder()
                 .setBootstrapServers(bootstrap)
@@ -66,16 +68,17 @@ public final class PipelineSupport {
                         source, WatermarkStrategy.noWatermarks(), sourceName)
                 .uid("kafka-source");
 
-        DataStream<Envelope> deduped = raw
-                .keyBy(Envelope::dedupKey)
-                .process(new DedupFunction(window))
-                .name("dedup")
-                .uid("dedup");
-
-        return deduped
-                .process(new DecodeFunction())
+        return raw.process(new DecodeFunction())
                 .name("decode-validate-derive")
                 .uid("decode");
+    }
+
+    static SingleOutputStreamOperator<Decoded> deduplicate(
+            SingleOutputStreamOperator<Decoded> validated, ParameterTool parameters) {
+        return validated.keyBy(Decoded::dedupKey)
+                .process(new DedupFunction(parameters.getInt("dedup-window", SeqWindow.DEFAULT_WINDOW)))
+                .name("dedup")
+                .uid("dedup");
     }
 
     public static void addDlqSink(
@@ -86,6 +89,8 @@ public final class PipelineSupport {
                         .setRecordSerializer(KafkaRecordSerializationSchema.builder()
                                 .setTopic(parameters.get("dlq-topic", "telemetry.dlq"))
                                 .setValueSerializationSchema(new DlqSerializationSchema())
+                                .setHeaderProvider(failure -> new RecordHeaders()
+                                        .add("payload_format", "protobuf-v1".getBytes(UTF_8)))
                                 .build())
                         .setDeliveryGuarantee(DeliveryGuarantee.AT_LEAST_ONCE)
                         .build())

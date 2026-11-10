@@ -1,38 +1,24 @@
 package io.fleetsentinel.pipeline.validate;
 
+import io.fleetsentinel.gateway.proto.DoubleVector;
+import io.fleetsentinel.gateway.proto.PerceptionObject;
+import io.fleetsentinel.gateway.proto.VehicleSignal;
 import static org.assertj.core.api.Assertions.assertThat;
 
-import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
-import org.apache.avro.Schema;
-import org.apache.avro.generic.GenericData;
-import org.apache.avro.generic.GenericRecord;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 /** Rules 가 물리적으로 불가능한 값을 실제로 걸러내는지 본다. */
 class RulesTest {
 
-    private static Schema schema(String name) throws Exception {
-        try (InputStream in = RulesTest.class.getResourceAsStream("/schemas/" + name)) {
-            return new Schema.Parser().parse(
-                    new String(in.readAllBytes(), StandardCharsets.UTF_8));
-        }
-    }
-
-    private static GenericRecord signal(Map<String, Object> num, Map<String, Object> vec)
-            throws Exception {
-        var r = new GenericData.Record(schema("vehicle-signal.avsc"));
-        r.put("scene_id", "s");
-        r.put("channel", "test");
-        r.put("sensor_time", 1L);
-        r.put("log_time", 1L);
-        r.put("values_num", num);
-        r.put("values_vec", vec);
-        r.put("values_str", Map.of());
-        return r;
+    private static VehicleSignal signal(Map<String, Double> num, Map<String, List<Double>> vec) {
+        var signal = VehicleSignal.newBuilder().setSceneId("s").setChannel("test")
+                .setSensorTime(1).setLogTime(1).putAllValuesNum(num);
+        vec.forEach((name, vector) ->
+                signal.putValuesVec(name, DoubleVector.newBuilder().addAllValues(vector).build()));
+        return signal.build();
     }
 
     @Test
@@ -56,6 +42,13 @@ class RulesTest {
     }
 
     @Test
+    void nonfiniteSpeedAndOrientationAreRejected() {
+        assertThat(Rules.checkSignal(signal(Map.of("vehicle_speed", Double.NaN), Map.of()))).isPresent();
+        assertThat(Rules.checkSignal(signal(Map.of(), Map.of("q", List.of(Double.NaN, 0d, 0d, 0d))))).isPresent();
+        assertThat(Rules.checkPerception(perception().setRotW(Double.NaN).build())).isPresent();
+    }
+
+    @Test
     @DisplayName("실제 ego_pose 쿼터니언은 통과한다")
     void realQuaternionPasses() throws Exception {
         // scene-0061 첫 ego_pose 실측값
@@ -69,40 +62,23 @@ class RulesTest {
     @DisplayName("크기가 0 이하인 박스는 거절한다")
     void zeroSizeBox() throws Exception {
         var r = perception();
-        r.put("size_w", 0.0);
-        assertThat(Rules.checkPerception(r)).isPresent();
+        r.setSizeW(0.0);
+        assertThat(Rules.checkPerception(r.build())).isPresent();
     }
 
     @Test
     @DisplayName("num_lidar_pts=0 은 정상 값으로 유지한다")
     void zeroLidarPointsIsKept() throws Exception {
         var r = perception();
-        r.put("num_lidar_pts", 0);
+        r.setNumLidarPts(0);
         // 거리나 가림 때문에 0일 수 있으므로 DLQ로 보내지 않는다.
-        assertThat(Rules.checkPerception(r)).isEmpty();
+        assertThat(Rules.checkPerception(r.build())).isEmpty();
     }
 
-    private static GenericRecord perception() throws Exception {
-        var r = new GenericData.Record(schema("perception-object.avsc"));
-        r.put("scene_id", "s");
-        r.put("sample_id", "k");
-        r.put("sensor_time", 1L);
-        r.put("track_id", "t");
-        r.put("category", "vehicle.car");
-        r.put("attribute", null);
-        r.put("center_x", 1.0);
-        r.put("center_y", 2.0);
-        r.put("center_z", 3.0);
-        r.put("size_w", 1.9);
-        r.put("size_l", 4.7);
-        r.put("size_h", 1.6);
-        r.put("rot_w", 1.0);
-        r.put("rot_x", 0.0);
-        r.put("rot_y", 0.0);
-        r.put("rot_z", 0.0);
-        r.put("visibility", "v80-100");
-        r.put("num_lidar_pts", 42);
-        r.put("num_radar_pts", 3);
-        return r;
+    private static PerceptionObject.Builder perception() {
+        return PerceptionObject.newBuilder().setSceneId("s").setSampleId("k").setSensorTime(1)
+                .setTrackId("t").setCategory("vehicle.car").setVisibility("v80-100")
+                .setCenterX(1).setCenterY(2).setCenterZ(3).setSizeW(1.9).setSizeL(4.7).setSizeH(1.6)
+                .setRotW(1).setNumLidarPts(42).setNumRadarPts(3);
     }
 }

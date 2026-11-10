@@ -142,7 +142,7 @@ k8s-render: ## k8s 매니페스트 렌더 (적용은 하지 않는다)
 	@kubectl kustomize k8s/overlays/local | grep -c '^kind:' | \
 	  xargs -I{} echo "{}개 리소스 렌더 OK — 실제 클러스터 검증은 안 했다(문법까지다)"
 
-verify-kafka: ## Kafka 적재분을 꺼내 Avro 디코딩 + 결번·채널 대조 (BOOT=<boot_id>)
+verify-kafka: ## Kafka 적재분을 꺼내 레코드 디코딩 + 결번·채널 대조 (BOOT=<boot_id>)
 	@# "보냈다"가 아니라 "저장 계층이 실제로 받았다"를 확인한다.
 	@test -n "$(BOOT)" || { echo "BOOT=<boot_id> 가 필요하다 — make ship 출력에 찍힌다"; exit 1; }
 	cd exploration && PYTHONPATH=. .venv/bin/python scripts/verify_kafka.py \

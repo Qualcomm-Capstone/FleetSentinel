@@ -18,6 +18,7 @@ public final class Decoded implements Serializable {
     private final String streamId;
     private final long reportIntervalMs;
     private final TelemetryData data;
+    private final boolean serverClipReference;
 
     public Decoded(Envelope envelope, TelemetryData data) {
         this.vehicleId = envelope.vehicleId();
@@ -27,6 +28,12 @@ public final class Decoded implements Serializable {
         this.streamId = envelope.streamId();
         this.reportIntervalMs = envelope.reportIntervalMs();
         this.data = data;
+        this.serverClipReference = envelope.serverClipReference();
+    }
+
+    public boolean mqtt() { return streamId != null && !"legacy".equals(streamId); }
+    public String dedupKey() {
+        return mqtt() ? vehicleId + "\u0000" + bootId + "\u0000" + streamId : vehicleId;
     }
 
     public Kind kind() { return data.kind(); }
@@ -45,10 +52,17 @@ public final class Decoded implements Serializable {
 
     /** history는 저장 전용이다. 실시간 관측의 시각에는 차량·서버 간 시계 동기화가 필요하다. */
     public boolean liveAt(long nowMs) {
-        if ("history".equals(streamId)) return false;
-        if (streamId == null || "legacy".equals(streamId)) return true;
+        return skipReason(nowMs) == null;
+    }
+
+    public enum SkipReason { history, expired, future, out_of_order }
+
+    public SkipReason skipReason(long nowMs) {
+        if ("history".equals(streamId)) return SkipReason.history;
+        if (streamId == null || "legacy".equals(streamId)) return null;
         long age = nowMs - eventTimeMillis();
-        return age >= -5_000 && age < freshnessMs(5_000);
+        if (age < -5_000) return SkipReason.future;
+        return age >= freshnessMs(5_000) ? SkipReason.expired : null;
     }
 
     public boolean isEgoPose() {

@@ -40,8 +40,10 @@ public final class AlertPipeline {
         Map<String, GeoBounds> oddBounds =
                 GeoBounds.parseAll(parameters.getRequired("odd-bounds"));
 
-        SingleOutputStreamOperator<Decoded> decoded = PipelineSupport.decoded(
+        SingleOutputStreamOperator<Decoded> validated = PipelineSupport.decoded(
                 env, parameters, group, "kafka-alert-input");
+
+        DataStream<Decoded> decoded = PipelineSupport.deduplicate(validated, parameters);
 
         DataStream<AlertEvent> oddAlerts = decoded
                 .filter(Decoded::isEgoPose)

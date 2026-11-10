@@ -3,11 +3,13 @@ package io.fleetsentinel.gateway.grpc;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
 
-import com.google.protobuf.ByteString;
 import io.fleetsentinel.gateway.proto.Ack;
 import io.fleetsentinel.gateway.proto.IngestGrpc;
 import io.fleetsentinel.gateway.proto.IngestRecord;
 import io.fleetsentinel.gateway.proto.RecordKind;
+import io.fleetsentinel.gateway.proto.PerceptionObject;
+import io.fleetsentinel.gateway.proto.VehicleSignal;
+import io.fleetsentinel.gateway.proto.SegmentRef;
 import io.grpc.ManagedChannel;
 import io.grpc.Metadata;
 import io.grpc.Status;
@@ -115,7 +117,7 @@ class IngestStreamIT {
         var done = new CountDownLatch(1);
         var error = new AtomicReference<Throwable>();
 
-        StreamObserver<IngestRecord> out = stub.stream(new StreamObserver<>() {
+        StreamObserver<IngestRecord> out = stub.streamTelemetry(new StreamObserver<>() {
             @Override
             public void onNext(Ack ack) {
                 acks.add(ack.getAckSeq());
@@ -135,11 +137,16 @@ class IngestStreamIT {
 
         // When
         for (long seq = 0; seq < 200; seq++) {
-            out.onNext(IngestRecord.newBuilder()
-                    .setSeq(seq)
-                    .setKind(seq % 2 == 0 ? RecordKind.RECORD_KIND_SIGNAL : RecordKind.RECORD_KIND_PERCEPTION)
-                    .setPayload(ByteString.copyFrom(("rec-" + seq).getBytes(StandardCharsets.UTF_8)))
-                    .build());
+            var record = IngestRecord.newBuilder().setSeq(seq);
+            if (seq % 2 == 0) {
+                record.setKind(RecordKind.RECORD_KIND_SIGNAL).setSignal(VehicleSignal.newBuilder()
+                        .setSceneId("scene").setChannel("ego_pose").setSensorTime(seq)
+                        .putValuesNum("speed_mps", 3.5));
+            } else {
+                record.setKind(RecordKind.RECORD_KIND_PERCEPTION).setPerception(PerceptionObject.newBuilder()
+                        .setSceneId("scene").setTrackId("object-" + seq).setSensorTime(seq));
+            }
+            out.onNext(record.build());
         }
         out.onCompleted();
 
@@ -151,8 +158,17 @@ class IngestStreamIT {
         assertThat(acks).isNotEmpty().isSorted();
         assertThat(acks.getLast()).isEqualTo(199L);
 
-        assertThat(drain("RECORD_KIND_SIGNAL", "01JBOOTA")).hasSize(100);
-        assertThat(drain("RECORD_KIND_PERCEPTION", "01JBOOTA")).hasSize(100);
+        var signals = drain("RECORD_KIND_SIGNAL", "01JBOOTA");
+        var objects = drain("RECORD_KIND_PERCEPTION", "01JBOOTA");
+        assertThat(signals).hasSize(100).allSatisfy(record -> {
+            assertThat(header(record, "payload_format")).isEqualTo("protobuf-v1");
+            assertThat(VehicleSignal.parseFrom(record.value()).getValuesNumOrThrow("speed_mps")).isEqualTo(3.5);
+        });
+        assertThat(objects).hasSize(100).allSatisfy(record -> {
+            assertThat(header(record, "payload_format")).isEqualTo("protobuf-v1");
+            assertThat(PerceptionObject.parseFrom(record.value()).getTrackId())
+                    .isEqualTo("object-" + header(record, "seq"));
+        });
     }
 
     @Test
@@ -206,7 +222,7 @@ class IngestStreamIT {
             out.onNext(IngestRecord.newBuilder()
                     .setSeq(seq)
                     .setKind(RecordKind.RECORD_KIND_SIGNAL)
-                    .setPayload(ByteString.copyFromUtf8("idle-" + seq))
+                    .setSignal(VehicleSignal.newBuilder().setSceneId("idle-" + seq))
                     .build());
         }
         // 스트림은 열어둔 채로 둔다 — onCompleted()의 drain에 기대면 이 검사가 무의미해진다.
@@ -287,7 +303,7 @@ class IngestStreamIT {
         out.onNext(IngestRecord.newBuilder()
                 .setSeq(0)
                 .setKind(RecordKind.RECORD_KIND_UNSPECIFIED)
-                .setPayload(ByteString.copyFromUtf8("x"))
+                .setSignal(VehicleSignal.newBuilder().setSceneId("x"))
                 .build());
         assertThat(latch.await(30, TimeUnit.SECONDS)).as("gRPC rejection callback").isTrue();
 
@@ -342,11 +358,13 @@ class IngestStreamIT {
         var latch = new CountDownLatch(1);
         var error = new AtomicReference<Throwable>();
         var out = stub.stream(observer(latch, error));
-        out.onNext(IngestRecord.newBuilder()
-                .setSeq(seq)
-                .setKind(kind)
-                .setPayload(ByteString.copyFromUtf8(payload))
-                .build());
+        var record = IngestRecord.newBuilder().setSeq(seq).setKind(kind);
+        switch (kind) {
+            case RECORD_KIND_PERCEPTION -> record.setPerception(PerceptionObject.newBuilder().setSceneId(payload));
+            case RECORD_KIND_SEGMENT_REF -> record.setSegmentRef(SegmentRef.newBuilder().setSegmentId(payload));
+            default -> throw new IllegalArgumentException("Unsupported fixture kind " + kind);
+        }
+        out.onNext(record.build());
         out.onCompleted();
         assertThat(latch.await(30, TimeUnit.SECONDS)).as("gRPC completion callback").isTrue();
         assertThat(error.get()).isNull();
@@ -360,7 +378,7 @@ class IngestStreamIT {
             out.onNext(IngestRecord.newBuilder()
                     .setSeq(0)
                     .setKind(RecordKind.RECORD_KIND_SIGNAL)
-                    .setPayload(ByteString.copyFromUtf8("x"))
+                    .setSignal(VehicleSignal.newBuilder().setSceneId("x"))
                     .build());
             out.onCompleted();
         } catch (StatusRuntimeException ignored) {

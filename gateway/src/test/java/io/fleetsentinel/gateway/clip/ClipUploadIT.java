@@ -18,10 +18,7 @@ import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.*;
 import javax.net.ssl.*;
-import org.apache.avro.Schema;
-import org.apache.avro.generic.GenericDatumReader;
-import org.apache.avro.generic.GenericRecord;
-import org.apache.avro.io.DecoderFactory;
+import io.fleetsentinel.gateway.proto.SegmentRef;
 import org.apache.kafka.clients.consumer.*;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.TopicPartition;
@@ -44,7 +41,8 @@ import software.amazon.awssdk.services.s3.S3Client;
 class ClipUploadIT {
     private final PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:17.11-alpine");
     private final KafkaContainer kafka = new KafkaContainer("apache/kafka:4.0.0");
-    private final GenericContainer<?> minio = new GenericContainer<>("minio/minio:RELEASE.2025-04-08T15-41-24Z")
+    private final GenericContainer<?> minio = new GenericContainer<>(System.getenv()
+            .getOrDefault("FLEET_TEST_MINIO_IMAGE", "minio/minio:RELEASE.2025-04-08T15-41-24Z"))
             .withEnv("MINIO_ROOT_USER", "testaccess").withEnv("MINIO_ROOT_PASSWORD", "testsecret123")
             .withCommand("server", "/data").withExposedPorts(9000)
             .waitingFor(Wait.forHttp("/minio/health/ready").forPort(9000));
@@ -199,7 +197,7 @@ class ClipUploadIT {
     }
 
     @Test
-    void realMultipartUploadVerifiesThenPublishesAvroBeforeCompleted() throws Exception {
+    void realMultipartUploadVerifiesThenPublishesProtobufBeforeCompleted() throws Exception {
         byte[] data = "real clip bytes".getBytes(StandardCharsets.UTF_8);
         var response = call(vehicle1, first, "POST", "", request("happy", "real clip bytes"));
         String id = tree(response).get("id").asString();
@@ -228,11 +226,11 @@ class ClipUploadIT {
         assertThat(header(records.getFirst(), "producer_origin")).isEqualTo("clip-upload");
         assertThat(header(records.getFirst(), "boot_id")).isEqualTo("clip-" + id);
         assertThat(header(records.getFirst(), "seq")).isEqualTo("0");
-        var schema = new Schema.Parser().parse(getClass().getResourceAsStream("/schemas/segment-ref.avsc"));
-        GenericRecord reference = new GenericDatumReader<GenericRecord>(schema)
-                .read(null, DecoderFactory.get().binaryDecoder(records.getFirst().value(), null));
-        assertThat(reference.get("segment_id").toString()).isEqualTo(id);
-        assertThat(reference.get("checksum").toString()).isEqualTo(verified.actualSha256);
+        assertThat(header(records.getFirst(), "payload_format")).isEqualTo("protobuf-v1");
+        var reference = SegmentRef.parseFrom(records.getFirst().value());
+        assertThat(reference.getSegmentId()).isEqualTo(id);
+        assertThat(reference.getChecksum()).isEqualTo(verified.actualSha256);
+        assertThat(reference.getState()).isEqualTo(SegmentRef.State.UPLOADED);
     }
 
     @Test

@@ -67,6 +67,11 @@ public class IngestService extends IngestGrpc.IngestImplBase {
         return new StreamHandler(identity, bootId, responses);
     }
 
+    @Override
+    public StreamObserver<IngestRecord> streamTelemetry(StreamObserver<Ack> responses) {
+        return stream(responses);
+    }
+
     /** 스트림 하나의 상태. 인스턴스가 아니라 스트림에 붙는다. */
     private final class StreamHandler implements StreamObserver<IngestRecord> {
 
@@ -169,8 +174,7 @@ public class IngestService extends IngestGrpc.IngestImplBase {
             long seq = record.getSeq();
             CompletableFuture<?> pending;
             try {
-                pending = publisher.publish(identity.vehicleId(), bootId, seq, record.getKind(),
-                        record.getPayload().toByteArray());
+                pending = publisher.publish(identity.vehicleId(), bootId, record);
             } catch (IllegalArgumentException e) {
                 // 라우팅할 토픽이 없다(kind가 UNSPECIFIED이거나 알 수 없는 값).
                 // 클라이언트 계약 위반이므로 INVALID_ARGUMENT로 끊는다.

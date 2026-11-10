@@ -2,6 +2,7 @@ package io.fleetsentinel.gateway.kafka;
 
 import io.fleetsentinel.gateway.config.GatewayProperties;
 import lombok.RequiredArgsConstructor;
+import io.fleetsentinel.gateway.proto.IngestRecord;
 import io.fleetsentinel.gateway.proto.RecordKind;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.CompletableFuture;
@@ -22,10 +23,7 @@ import org.springframework.stereotype.Component;
  * "연속으로 성공한 최고 seq 이하는 전부 안전하다"가 파티션별 콜백 순서에 기대기 때문이다
  * (ack·dedup 설계 A-L5).
  *
- * <h2>페이로드를 열지 않는다</h2>
- *
- * <p>값은 Avro 바이트 그대로 통과시킨다. 게이트웨이가 스키마를 알면 새 채널을 추가할 때마다
- * 게이트웨이를 재배포해야 한다. 검증은 Flink가 한다.
+ * <p>Typed telemetry is written as an individual Protobuf record.
  */
 @Component
 @RequiredArgsConstructor
@@ -39,10 +37,27 @@ public class RecordPublisher {
      *         수신 직후 ack하면 게이트웨이 크래시에서 유실이 결번으로도 안 잡힌다
      */
     public CompletableFuture<SendResult<byte[], byte[]>> publish(
-            String vehicleId, String bootId, long seq, RecordKind kind, byte[] payload) {
+            String vehicleId, String bootId, IngestRecord input) {
+        RecordKind kind = input.getKind();
+        String topic = topicFor(kind);
+        byte[] payload = switch (input.getBodyCase()) {
+            case SIGNAL -> {
+                requireKind(kind, RecordKind.RECORD_KIND_SIGNAL);
+                yield input.getSignal().toByteArray();
+            }
+            case PERCEPTION -> {
+                requireKind(kind, RecordKind.RECORD_KIND_PERCEPTION);
+                yield input.getPerception().toByteArray();
+            }
+            case SEGMENT_REF -> {
+                requireKind(kind, RecordKind.RECORD_KIND_SEGMENT_REF);
+                yield input.getSegmentRef().toByteArray();
+            }
+            case BODY_NOT_SET -> throw new IllegalArgumentException("missing record body");
+        };
 
         ProducerRecord<byte[], byte[]> record = new ProducerRecord<>(
-                topicFor(kind),
+                topic,
                 null,
                 vehicleId.getBytes(StandardCharsets.UTF_8),
                 payload);
@@ -52,10 +67,17 @@ public class RecordPublisher {
         record.headers()
                 .add(new RecordHeader("vehicle_id", vehicleId.getBytes(StandardCharsets.UTF_8)))
                 .add(new RecordHeader("boot_id", bootId.getBytes(StandardCharsets.UTF_8)))
-                .add(new RecordHeader("seq", Long.toString(seq).getBytes(StandardCharsets.UTF_8)))
+                .add(new RecordHeader("seq", Long.toString(input.getSeq()).getBytes(StandardCharsets.UTF_8)))
                 .add(new RecordHeader("kind", kind.name().getBytes(StandardCharsets.UTF_8)));
 
+        record.headers().add("payload_format", "protobuf-v1".getBytes(StandardCharsets.UTF_8));
         return kafka.send(record);
+    }
+
+    private static void requireKind(RecordKind actual, RecordKind expected) {
+        if (actual != expected) {
+            throw new IllegalArgumentException("record kind does not match its body: " + actual);
+        }
     }
 
     /**

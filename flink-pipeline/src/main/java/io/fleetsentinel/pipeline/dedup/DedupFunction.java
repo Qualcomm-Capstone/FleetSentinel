@@ -1,7 +1,7 @@
 package io.fleetsentinel.pipeline.dedup;
 
 import io.fleetsentinel.pipeline.dedup.SeqWindow.Verdict;
-import io.fleetsentinel.pipeline.model.Envelope;
+import io.fleetsentinel.pipeline.model.Decoded;
 import org.apache.flink.api.common.state.ValueState;
 import org.apache.flink.api.common.state.ValueStateDescriptor;
 import org.apache.flink.api.common.functions.OpenContext;
@@ -22,7 +22,7 @@ import org.apache.flink.util.Collector;
  * 복구하면 이 상태도 같이 되감겨서, 다시 흘러온 레코드를 처음 보는 것으로 통과시킨다.
  * 그 구간은 ReplacingMergeTree 가 흡수한다. 두 장치가 서로 다른 구멍을 막는다.
  */
-public class DedupFunction extends KeyedProcessFunction<String, Envelope, Envelope> {
+public class DedupFunction extends KeyedProcessFunction<String, Decoded, Decoded> {
 
     private static final long serialVersionUID = 1L;
 
@@ -57,17 +57,13 @@ public class DedupFunction extends KeyedProcessFunction<String, Envelope, Envelo
     }
 
     @Override
-    public void processElement(Envelope env, Context ctx, Collector<Envelope> out)
+    public void processElement(Decoded record, Context ctx, Collector<Decoded> out)
             throws Exception {
-        if (env.validationError() != null) {
-            out.collect(env);
-            return;
-        }
         // Clip outbox retries can be arbitrarily delayed. Their immutable storage key
         // is deduplicated by ClickHouse FINAL; do not mutate the sensor sequence window.
-        if (env.serverClipReference()) {
+        if (record.serverClipReference()) {
             accepted.inc();
-            out.collect(env);
+            out.collect(record);
             return;
         }
         // 이 차량의 비트맵을 꺼낸다. 처음 보는 차량이면 null 이라 새로 만든다.
@@ -76,7 +72,7 @@ public class DedupFunction extends KeyedProcessFunction<String, Envelope, Envelo
             w = new SeqWindow(window);
         }
 
-        Verdict verdict = w.accept(env.bootId(), env.seq());
+        Verdict verdict = w.accept(record.bootId(), record.seq());
         // accept 가 w 를 바꿨으므로 다시 넣어 줘야 저장된다.
         state.update(w);
 
@@ -97,8 +93,8 @@ public class DedupFunction extends KeyedProcessFunction<String, Envelope, Envelo
         // MQTT retries can arrive outside the bitmap after bridge failover. Dropping
         // an unseen late record would violate durable upload; ClickHouse's stable key
         // handles duplicate inserts. Live alert operators separately reject stale time.
-        if (verdict.pass() || (env.mqtt() && verdict == Verdict.TOO_OLD)) {
-            out.collect(env);
+        if (verdict.pass() || (record.mqtt() && verdict == Verdict.TOO_OLD)) {
+            out.collect(record);
         }
     }
 }

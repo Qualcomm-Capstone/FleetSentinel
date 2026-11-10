@@ -11,7 +11,7 @@
 # 계층 분기는 **Flink 이후**(ClickHouse 테이블)에서 한다. `kind` 헤더가 구분자다.
 #
 # telemetry.records : ①②③ 전부. 파티션 키 = vehicle_id, 계층은 kind 헤더
-# telemetry.dlq     : 검증 실패 격리 (dlq-envelope.avsc)
+# telemetry.dlq     : 검증 실패 격리 (DlqEnvelope Protobuf)
 # fleet.alerts      : Flink가 판정한 저빈도 전이 이벤트. 전체 순서와 SSE 재개를 위해 1파티션
 set -euo pipefail
 

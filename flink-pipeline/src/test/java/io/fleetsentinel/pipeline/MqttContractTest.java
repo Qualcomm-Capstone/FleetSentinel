@@ -1,5 +1,6 @@
 package io.fleetsentinel.pipeline;
 
+import io.fleetsentinel.gateway.proto.VehicleSignal;
 import io.fleetsentinel.pipeline.source.TelemetryRecordMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -11,8 +12,6 @@ import io.fleetsentinel.pipeline.model.Decoded;
 import io.fleetsentinel.pipeline.model.Envelope;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
-import org.apache.avro.Schema;
-import org.apache.avro.generic.GenericData;
 import org.apache.flink.api.common.typeinfo.Types;
 import org.apache.flink.streaming.api.operators.KeyedProcessOperator;
 import org.apache.flink.streaming.runtime.streamrecord.StreamRecord;
@@ -28,7 +27,7 @@ class MqttContractTest {
     static Envelope envelope(String stream, String boot, long seq, int interval, String sourceBoot) {
         var record = new ConsumerRecord<byte[], byte[]>("test", 0, seq, "v1".getBytes(), new byte[0]);
         Map.of("vehicle_id", "v1", "boot_id", boot, "seq", Long.toString(seq),
-                "kind", "RECORD_KIND_SIGNAL", "stream_id", stream,
+                "kind", "RECORD_KIND_SIGNAL", "payload_format", "protobuf-v1", "stream_id", stream,
                 "report_interval_ms", Integer.toString(interval), "source_boot_id", sourceBoot)
                 .forEach((key, value) -> record.headers().add(key, value.getBytes(StandardCharsets.UTF_8)));
         return Envelope.of(record);
@@ -39,29 +38,26 @@ class MqttContractTest {
     }
 
     static Decoded signal(Envelope env, long time, double speed) throws Exception {
-        try (var input = MqttContractTest.class.getResourceAsStream("/schemas/vehicle-signal.avsc")) {
-            var r = new GenericData.Record(new Schema.Parser().parse(input));
-            r.put("scene_id", "test"); r.put("channel", "fleet_status");
-            r.put("sensor_time", time * 1000); r.put("log_time", time * 1000);
-            r.put("values_num", Map.of("speed_mps", speed, "mission_active", 1.0,
-                    "planned_stop", 0.0, "sensor_healthy", 1.0));
-            r.put("values_vec", Map.of()); r.put("values_str", Map.of("mission_id", "m1"));
-            return TelemetryRecordMapper.signal(env, r, null, null);
-        }
+        var record = VehicleSignal.newBuilder().setSceneId("test").setChannel("fleet_status")
+                .setSensorTime(time * 1000).setLogTime(time * 1000)
+                .putAllValuesNum(Map.of("speed_mps", speed, "mission_active", 1.0,
+                        "planned_stop", 0.0, "sensor_healthy", 1.0))
+                .putValuesStr("mission_id", "m1").build();
+        return TelemetryRecordMapper.signal(env, record, null, null);
     }
 
     @Test void streamAndBootHaveIndependentDedupNamespaces() throws Exception {
         try (var h = new KeyedOneInputStreamOperatorTestHarness<>(
-                new KeyedProcessOperator<>(new DedupFunction(8)), Envelope::dedupKey, Types.STRING)) {
+                new KeyedProcessOperator<>(new DedupFunction(8)), Decoded::dedupKey, Types.STRING)) {
             h.open();
-            var status = envelope("status", "a", 0, 1000);
-            var history = envelope("history", "b", 0, 1000);
+            var status = signal(envelope("status", "a", 0, 1000), 1000);
+            var history = signal(envelope("history", "b", 0, 1000), 1000);
             h.processElement(new StreamRecord<>(status));
             h.processElement(new StreamRecord<>(history));
             h.processElement(new StreamRecord<>(status));
-            h.processElement(new StreamRecord<>(envelope("history", "b", 20, 1000)));
+            h.processElement(new StreamRecord<>(signal(envelope("history", "b", 20, 1000), 1000)));
             // Old but previously unseen data must still reach the idempotent storage sink.
-            h.processElement(new StreamRecord<>(envelope("history", "b", 1, 1000)));
+            h.processElement(new StreamRecord<>(signal(envelope("history", "b", 1, 1000), 1000)));
             assertThat(h.extractOutputValues()).hasSize(4);
         }
     }

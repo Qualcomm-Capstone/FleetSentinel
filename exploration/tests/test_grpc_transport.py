@@ -2,8 +2,7 @@
 
 종단 동작(mTLS 핸드셰이크·사칭 차단·Kafka 적재)은 게이트웨이 쪽
 `IngestStreamIT`가 실제 브로커로 검증한다. 여기서는 **차량 측이 지켜야 할 계약**만 본다:
-kind 매핑이 정확한가, ack 핸들러 없이 스트림을 열지 않는가, 그리고
-:class:`~fleetsentinel_ingest.shipping.Transport` 프로토콜을 만족하는가.
+WAL kind 매핑, ACK 처리, 재접속 뒤 미확인 레코드 재전송을 검증한다.
 """
 
 from __future__ import annotations
@@ -11,52 +10,26 @@ from __future__ import annotations
 import pytest
 from types import SimpleNamespace
 
+from tests.telemetry_fixtures import signal_payload
 from fleetsentinel_ingest.grpc_transport import (
     KIND_PERCEPTION,
     _KIND_TO_WIRE,
     GrpcTransport,
 )
 from fleetsentinel_ingest.proto import ingest_pb2
-from fleetsentinel_ingest.shipping import Transport
+from fleetsentinel_ingest.telemetry_codec import local_bytes
 from fleetsentinel_ingest.wal import KIND_SEGMENT_REF, KIND_SIGNAL
 
 
-class TestKindMapping:
-    """proto3는 enum 0을 UNSPECIFIED로 예약하므로 WAL kind와 값이 어긋난다.
-
-    매핑이 한 곳에만 있어야 하고, 그 한 곳이 정확해야 한다. 어긋나면 신호가 객체 메타데이터
-    토픽으로 가는 종류의 오류가 되고 하류에서 찾기 어렵다.
-    """
-
-    def test_every_wal_kind_maps(self):
-        assert set(_KIND_TO_WIRE) == {KIND_SIGNAL, KIND_SEGMENT_REF, KIND_PERCEPTION}
-
-    def test_mapping_is_exact(self):
-        assert _KIND_TO_WIRE[KIND_SIGNAL] == ingest_pb2.RECORD_KIND_SIGNAL
-        assert _KIND_TO_WIRE[KIND_SEGMENT_REF] == ingest_pb2.RECORD_KIND_SEGMENT_REF
-        assert _KIND_TO_WIRE[KIND_PERCEPTION] == ingest_pb2.RECORD_KIND_PERCEPTION
-
-    def test_never_maps_to_unspecified(self):
-        # UNSPECIFIED로 보내면 게이트웨이가 라우팅할 수 없어 그 레코드만 조용히 사라진다.
-        assert ingest_pb2.RECORD_KIND_UNSPECIFIED not in _KIND_TO_WIRE.values()
-
-    def test_wal_kinds_are_distinct_from_wire(self):
-        # WAL 0(SIGNAL)과 wire 0(UNSPECIFIED)이 다르다는 사실 자체가 매핑의 존재 이유다.
-        assert KIND_SIGNAL == 0
-        assert ingest_pb2.RECORD_KIND_SIGNAL != KIND_SIGNAL
-
-
-class TestTransportProtocol:
-    def test_satisfies_transport_protocol(self):
-        # WalShipper가 요구하는 것은 send(boot_id, seq, kind, payload) 하나다.
-        assert isinstance(GrpcTransport, type)
-        assert hasattr(GrpcTransport, "send")
-        # 런타임 프로토콜이 아니므로 시그니처로 확인한다.
-        import inspect
-
-        params = list(inspect.signature(GrpcTransport.send).parameters)
-        assert params == ["self", "boot_id", "seq", "kind", "payload"]
-        assert hasattr(Transport, "send")
+def test_wal_kinds_map_to_the_expected_wire_types():
+    # Existing WAL files use zero for signal, while Protobuf reserves zero.
+    assert KIND_SIGNAL == 0
+    assert _KIND_TO_WIRE == {
+        KIND_SIGNAL: ingest_pb2.RECORD_KIND_SIGNAL,
+        KIND_SEGMENT_REF: ingest_pb2.RECORD_KIND_SEGMENT_REF,
+        KIND_PERCEPTION: ingest_pb2.RECORD_KIND_PERCEPTION,
+    }
+    assert ingest_pb2.RECORD_KIND_UNSPECIFIED not in _KIND_TO_WIRE.values()
 
 
 class TestAckHandlerRequired:
@@ -149,7 +122,7 @@ class TestAckHandlerRequired:
         t._started = True
         t._boot_id = "01JBOOT"
         for seq in range(3):
-            t.send("01JBOOT", seq, 0, f"r{seq}".encode())
+            t.send("01JBOOT", seq, 0, signal_payload(f"r{seq}".encode()))
 
         t._stream_generation = 1
         first = t._drain_pending(1)
@@ -169,12 +142,12 @@ class TestAckHandlerRequired:
         t._started = True
         t._boot_id = "01JBOOT"
         for seq in (100, 101, 103):
-            t.send("01JBOOT", seq, 0, b"x")
+            t.send("01JBOOT", seq, 0, signal_payload(b"x"))
 
         t._stream_generation = 1
         stream = t._drain_pending(1)
         assert [next(stream).seq for _ in range(3)] == [100, 101, 103]
-        t.send("01JBOOT", 102, 0, b"x")
+        t.send("01JBOOT", 102, 0, signal_payload(b"x"))
         assert next(stream).seq == 102
         t.close(timeout=0)
 
@@ -183,7 +156,7 @@ class TestAckHandlerRequired:
         t._started = True
         t._boot_id = "01JBOOT"
         for seq in (100, 103, 102):
-            t.send("01JBOOT", seq, 0, b"x")
+            t.send("01JBOOT", seq, 0, signal_payload(b"x"))
         t._pump_acks([SimpleNamespace(ack_seq=102)])
         assert list(t._pending) == [103]
         t.close(timeout=0)
@@ -195,7 +168,7 @@ class TestAckHandlerRequired:
         t = self._transport(on_ack=failed_ack)
         t._started = True
         t._boot_id = "01JBOOT"
-        t.send("01JBOOT", 0, 0, b"x")
+        t.send("01JBOOT", 0, 0, signal_payload(b"x"))
         t._pump_acks([SimpleNamespace(ack_seq=0)])
         assert list(t._pending) == [0]
         assert t.stats.last_ack == -1
@@ -223,9 +196,9 @@ class TestAckHandlerRequired:
                 return "connection lost before CACK"
 
         class Stub:
-            def Stream(self, records, **_kwargs):
+            def StreamTelemetry(self, records, **_kwargs):
                 attempts.append(True)
-                requests.append(next(records).seq)
+                requests.append(next(records))
                 if len(attempts) == 1:
                     raise Unavailable()
                 yield SimpleNamespace(ack_seq=0)
@@ -234,11 +207,13 @@ class TestAckHandlerRequired:
         t._stub = Stub()
         monkeypatch.setattr(t, "_recreate_channel", lambda: None)
         try:
-            t.send("01JBOOT", 0, 0, b"durable-record")
+            signal = ingest_pb2.VehicleSignal(scene_id="scene", channel="ms_imu", sensor_time=5)
+            t.send("01JBOOT", 0, KIND_SIGNAL, local_bytes(signal))
             assert acked.wait(3), "supervisor did not reopen the failed RPC"
         finally:
             t.close(timeout=3)
-        assert requests == [0, 0]
+        assert [record.seq for record in requests] == [0, 0]
+        assert all(record.WhichOneof("body") == "signal" and record.signal == signal for record in requests)
         assert t.stats.reconnect_attempts == 1
         assert t.stats.wire_sent == 2
         assert list(t._pending) == []

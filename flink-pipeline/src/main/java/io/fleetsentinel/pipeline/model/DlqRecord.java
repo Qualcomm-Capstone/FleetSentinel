@@ -3,7 +3,7 @@ package io.fleetsentinel.pipeline.model;
 import java.io.Serializable;
 
 /**
- * 실패 격리 봉투. schemas/dlq-envelope.avsc 에 대응한다.
+ * 실패 격리 봉투. 공통 Protobuf DlqEnvelope에 대응한다.
  *
  * 원본 바이트를 그대로 보존한다. 파싱 실패를 격리하는 자리에서 파싱된 값을 저장하면
  * 앞뒤가 안 맞는다.

@@ -4,7 +4,7 @@
 지금까지 `LoopbackGateway`가 인프로세스로 대신하던 경로를 실제 네트워크로 돌린다.
 바뀌는 것은 전송 계층뿐이다 — WAL·ack·dedup 계약은 그대로다.
 
-    ┌──────────────┐   Avro    ┌─────┐   gRPC(mTLS)   ┌──────────┐  acks=all  ┌───────┐
+    ┌──────────────┐  Protobuf ┌─────┐   gRPC(mTLS)   ┌──────────┐  acks=all  ┌───────┐
     │ nuScenes     │──────────▶│ WAL │───────────────▶│ 게이트웨이 │───────────▶│ Kafka │
     │ 신호·객체 메타데이터 │     │ seq │◀── CACK ───────│ stateless │            └───────┘
     └──────────────┘           └─────┘   커밋 전진      └──────────┘
@@ -22,8 +22,6 @@
 from __future__ import annotations
 
 import argparse
-import io
-import json
 import shutil
 import sys
 import time
@@ -42,64 +40,9 @@ from fleetsentinel_ingest.nuscenes_source import (  # noqa: E402
     extract_scene,
 )
 from fleetsentinel_ingest.shipping import WalShipper  # noqa: E402
+from fleetsentinel_ingest.signal_encoding import signal_row as _signal_row  # noqa: E402
+from fleetsentinel_ingest.telemetry_codec import encode_perception, encode_signal  # noqa: E402
 from fleetsentinel_ingest.wal import KIND_SIGNAL, Wal  # noqa: E402
-
-SCHEMA_DIR = Path(__file__).resolve().parents[2] / "schemas"
-
-
-def _require_fastavro():
-    """레코드 본문은 schemas/*.avsc 계약대로 Avro로 인코딩된다. 대체 포맷은 없다."""
-    try:
-        import fastavro
-    except ImportError:
-        raise SystemExit(
-            "fastavro가 필요하다:\n"
-            "  .venv/bin/pip install fastavro"
-        )
-    return fastavro
-
-
-def _encode(fastavro: Any, schema: Any, record: dict) -> bytes:
-    buf = io.BytesIO()
-    fastavro.schemaless_writer(buf, schema, record)
-    return buf.getvalue()
-
-
-def _signal_row(sig) -> dict:
-    """ChannelSignal → vehicle-signal.avsc (채널 네이티브).
-
-    **결합형(`SignalRecord`)을 쓰지 않는다.** 그쪽은 ego_pose 시각에 CAN을 최근접 결합한
-    파생형이라 19.7Hz로 다운샘플되고, `zoesensors` 943.8Hz의 98.5%가 버려진다
-    ([데이터 설계](../../docs/data-design.md) §4.2).
-
-    값은 타입별 맵 3개로 나눈다 — Avro 맵 하나에 이종 타입을 담으려면 union이 필요하고,
-    그러면 하류(Flink·ClickHouse)가 매 값마다 타입 분기를 해야 한다.
-
-    `vehicle_id`가 없는 것은 의도적이다 — 신원은 전송 봉투(인증서 → Kafka 키)가 정본이고,
-    본문에 두 벌을 두면 하류가 어느 쪽을 믿느냐에 따라 구멍이 열린다(SDD S-9).
-    """
-    num: dict = {}
-    vec: dict = {}
-    txt: dict = {}
-    for k, v in sig.values.items():
-        if v is None:
-            continue          # 키 부재 = null. lat/lon 변환 실패가 이 경로다
-        if isinstance(v, list):
-            vec[k] = [float(x) for x in v]
-        elif isinstance(v, str):
-            txt[k] = v
-        else:
-            num[k] = float(v)  # 정수도 double로 넓힌다 — 전부 2^53 안이라 무손실
-    return {
-        "scene_id": sig.scene_id,
-        "channel": sig.channel,
-        "sensor_time": sig.sensor_time,
-        # 원천에 온보드 기록 시각이 따로 없다. 재생기에는 buffering이 없으므로 같은 값을 쓴다.
-        "log_time": sig.sensor_time,
-        "values_num": num,
-        "values_vec": vec,
-        "values_str": txt,
-    }
 
 
 def _perception_row(rec) -> dict:
@@ -140,12 +83,6 @@ def main() -> int:
                     help="전송·커밋 모두 이 시간(초) 동안 진전이 없으면 멈춘 것으로 본다")
     args = ap.parse_args()
 
-    fastavro = _require_fastavro()
-    signal_schema = fastavro.parse_schema(
-        json.loads((SCHEMA_DIR / "vehicle-signal.avsc").read_text()))
-    perception_schema = fastavro.parse_schema(
-        json.loads((SCHEMA_DIR / "perception-object.avsc").read_text()))
-
     from nuscenes.nuscenes import NuScenes
 
     print(f"nuScenes 로드: {args.dataroot} ({args.version})")
@@ -184,9 +121,9 @@ def main() -> int:
     # ── ① WAL 적재 ──────────────────────────────────────────────────────
     t0 = time.monotonic()
     for rec in signals:
-        wal.append(_encode(fastavro, signal_schema, _signal_row(rec)), kind=KIND_SIGNAL)
+        wal.append(encode_signal(_signal_row(rec)), kind=KIND_SIGNAL)
     for rec in perception:
-        wal.append(_encode(fastavro, perception_schema, _perception_row(rec)),
+        wal.append(encode_perception(_perception_row(rec)),
                    kind=KIND_PERCEPTION)
     total_records = len(signals) + len(perception)
     t_wal = time.monotonic() - t0

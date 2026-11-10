@@ -1,22 +1,20 @@
 """Versioned, bounded MQTT upload contract. PUBACK is not a storage receipt."""
 from __future__ import annotations
 
-import base64
 import hashlib
-import io
 import json
 import re
-from dataclasses import dataclass
-from pathlib import Path
+from dataclasses import dataclass, field
 
-import fastavro
+from google.protobuf.message import DecodeError
+
+from .proto import ingest_pb2
+from .telemetry_codec import MESSAGE_TYPES, is_protobuf, local_bytes, protobuf_bytes
 
 MAX_BYTES = 64 * 1024
 MAX_RECORDS = 128
 STREAMS = ("event", "status", "history")
-BINARY_MAGIC = b"FSMQ\x02"
-_SCHEMA = fastavro.parse_schema(json.loads(
-    (Path(__file__).resolve().parents[2] / "schemas" / "mqtt-batch-v2.avsc").read_text()))
+PROTOBUF_MAGIC = b"FSMQ\x03"
 
 
 def canonical(value):
@@ -36,18 +34,15 @@ class Record:
     payload: bytes
     report_interval_ms: int = 1000
 
-    def value(self, *, binary=False):
+    def validate(self):
         if type(self.seq) is not int or not 0 <= self.seq < 2**63:
             raise ValueError("invalid sequence")
         if self.kind not in ("signal", "perception"):
             raise ValueError("unsupported kind")
         if type(self.report_interval_ms) is not int or not 100 <= self.report_interval_ms <= 60000:
             raise ValueError("invalid reporting interval")
-        if not isinstance(self.payload, bytes):
-            raise ValueError("payload must be bytes")
-        return dict(seq=self.seq, kind=self.kind,
-                    payload=self.payload if binary else base64.b64encode(self.payload).decode(),
-                    report_interval_ms=self.report_interval_ms)
+        if not isinstance(self.payload, bytes) or not is_protobuf(self.payload):
+            raise ValueError("expected a local Protobuf telemetry record")
 
 
 @dataclass(frozen=True)
@@ -57,46 +52,34 @@ class Batch:
     stream: str
     records: tuple[Record, ...]
     batch_id: str
-    wire_version: int = 2
-
-    def body(self):
-        body = dict(vehicle_id=self.vehicle_id, boot_id=self.boot_id,
-                    stream=self.stream, records=[r.value(binary=self.wire_version == 2) for r in self.records])
-        if self.wire_version == 1:
-            body["version"] = 1
-        return body
-
-    def _encoded_body(self):
-        if self.wire_version == 1:
-            return canonical(self.body())
-        output = io.BytesIO()
-        fastavro.schemaless_writer(output, _SCHEMA, self.body())
-        return output.getvalue()
+    _wire_body: bytes = field(repr=False, compare=False)
 
     @classmethod
-    def create(cls, vehicle_id, boot_id, stream, records, *, wire_version=2):
+    def create(cls, vehicle_id, boot_id, stream, records):
+        records = tuple(records)
+        cls._validate(vehicle_id, boot_id, stream, records)
+        batch = ingest_pb2.MqttTelemetryBatch(vehicle_id=vehicle_id, boot_id=boot_id, stream=stream)
+        for record in records:
+            item = batch.records.add(seq=record.seq, report_interval_ms=record.report_interval_ms)
+            message = MESSAGE_TYPES[record.kind].FromString(protobuf_bytes(record.payload))
+            getattr(item, record.kind).CopyFrom(message)
+        body = batch.SerializeToString(deterministic=True)
+        digest = hashlib.sha256(PROTOBUF_MAGIC + body).hexdigest()
+        return cls(vehicle_id, boot_id, stream, records, digest, body)
+
+    @staticmethod
+    def _validate(vehicle_id, boot_id, stream, records):
         identity(vehicle_id)
         identity(boot_id)
-        if type(wire_version) is not int or wire_version not in (1, 2):
-            raise ValueError("unsupported version")
-        records = tuple(records)
         if stream not in STREAMS or not 1 <= len(records) <= MAX_RECORDS:
             raise ValueError("invalid stream or record count")
         for record in records:
-            record.value(binary=True)
+            record.validate()
         if any(b.seq != a.seq + 1 for a, b in zip(records, records[1:])):
             raise ValueError("batch sequence must be contiguous")
-        batch = cls(vehicle_id, boot_id, stream, records, "", wire_version)
-        body = batch._encoded_body()
-        # Domain-separate v2 IDs. Persisted v1 batches retain their original IDs.
-        digest = hashlib.sha256((BINARY_MAGIC if wire_version == 2 else b"") + body).hexdigest()
-        return cls(vehicle_id, boot_id, stream, records,
-                   digest, wire_version)
 
     def wire(self):
-        if self.wire_version == 2:
-            return BINARY_MAGIC + bytes.fromhex(self.batch_id) + self._encoded_body()
-        return canonical(self.body() | {"batch_id": self.batch_id})
+        return PROTOBUF_MAGIC + bytes.fromhex(self.batch_id) + self._wire_body
 
     def topic(self):
         return f"fleet/v1/{self.vehicle_id}/up/{self.stream}"
@@ -105,40 +88,34 @@ class Batch:
     def parse(cls, data, topic):
         if len(data) > MAX_BYTES:
             raise ValueError("batch exceeds byte limit")
+        if not data.startswith(PROTOBUF_MAGIC):
+            raise ValueError("unsupported MQTT batch; expected Protobuf v3")
         try:
-            if data.startswith(b"FSMQ"):
-                return cls._parse_binary(data, topic)
-            value = json.loads(data)
-            if type(value["version"]) is not int or value["version"] != 1:
-                raise ValueError("unsupported version")
-            records = [Record(r["seq"], r["kind"],
-                              base64.b64decode(r["payload"], validate=True),
-                              r["report_interval_ms"]) for r in value["records"]]
-            batch = cls.create(value["vehicle_id"], value["boot_id"], value["stream"], records,
-                               wire_version=1)
-            if batch.batch_id != value["batch_id"] or batch.topic() != topic:
-                raise ValueError("digest or topic identity mismatch")
-            return batch
-        except (KeyError, TypeError, UnicodeError, EOFError, IndexError, OverflowError) as exc:
-            raise ValueError("malformed batch") from exc
+            return cls._parse_protobuf(data, topic)
+        except DecodeError as exc:
+            raise ValueError("malformed Protobuf batch") from exc
 
     @classmethod
-    def _parse_binary(cls, data, topic):
-        body_start = len(BINARY_MAGIC) + 32
-        if not data.startswith(BINARY_MAGIC) or len(data) <= body_start:
-            raise ValueError("unsupported version or truncated binary batch")
-        digest, body = data[len(BINARY_MAGIC):body_start], data[body_start:]
-        if hashlib.sha256(BINARY_MAGIC + body).digest() != digest:
+    def _parse_protobuf(cls, data, topic):
+        body_start = len(PROTOBUF_MAGIC) + 32
+        if len(data) <= body_start:
+            raise ValueError("truncated Protobuf batch")
+        digest, body = data[len(PROTOBUF_MAGIC):body_start], data[body_start:]
+        if hashlib.sha256(PROTOBUF_MAGIC + body).digest() != digest:
             raise ValueError("digest mismatch")
-        reader = io.BytesIO(body)
-        value = fastavro.schemaless_reader(reader, _SCHEMA)
-        if reader.tell() != len(body):
-            raise ValueError("trailing binary batch data")
-        records = [Record(r["seq"], r["kind"], r["payload"], r["report_interval_ms"])
-                   for r in value["records"]]
-        batch = cls.create(value["vehicle_id"], value["boot_id"], value["stream"], records)
-        if batch.batch_id != digest.hex() or batch.topic() != topic:
-            raise ValueError("noncanonical batch or topic identity mismatch")
+        value = ingest_pb2.MqttTelemetryBatch.FromString(body)
+        records = []
+        for item in value.records:
+            kind = item.WhichOneof("body")
+            if kind not in MESSAGE_TYPES:
+                raise ValueError("missing telemetry body")
+            records.append(Record(item.seq, kind, local_bytes(getattr(item, kind)), item.report_interval_ms))
+        cls._validate(value.vehicle_id, value.boot_id, value.stream, records)
+        # Protobuf does not guarantee identical wire order across implementations.
+        # Hash and retransmit the received bytes without reserializing them.
+        batch = cls(value.vehicle_id, value.boot_id, value.stream, tuple(records), digest.hex(), body)
+        if batch.topic() != topic:
+            raise ValueError("topic identity mismatch")
         return batch
 
 

@@ -103,6 +103,16 @@ public final class Envelope implements Serializable {
                 || seq != 0 || stream != null)) {
             throw new IllegalArgumentException("invalid server clip reference identity");
         }
+        String payloadFormat = header(record, "payload_format");
+        var formatHeaders = record.headers().headers("payload_format").iterator();
+        if (formatHeaders.hasNext() && (formatHeaders.next().value() == null || formatHeaders.hasNext())) {
+            throw new IllegalArgumentException("ambiguous payload format");
+        }
+        if (payloadFormat != null && (!"protobuf-v1".equals(payloadFormat)
+                || !("RECORD_KIND_SIGNAL".equals(kind) || "RECORD_KIND_PERCEPTION".equals(kind)
+                        || "RECORD_KIND_SEGMENT_REF".equals(kind)))) {
+            throw new IllegalArgumentException("invalid payload format for record kind");
+        }
         return new Envelope(vehicleId, bootId, seq, kind,
                 record.value(), record.topic(), stream == null ? "legacy" : stream, interval,
                 stream == null ? bootId : sourceBoot).withSource(record);
@@ -134,7 +144,11 @@ public final class Envelope implements Serializable {
     public String streamId() { return streamId == null ? "legacy" : streamId; }
     public long reportIntervalMs() { return reportIntervalMs; }
     public String sourceBootId() { return sourceBootId == null ? bootId : sourceBootId; }
-    public boolean mqtt() { return !"legacy".equals(streamId()); }
+
+    public boolean protobufTelemetry() {
+        return sourceHeaders().stream().anyMatch(h -> "payload_format".equals(h.key())
+                && h.value() != null && "protobuf-v1".equals(new String(h.value(), StandardCharsets.UTF_8)));
+    }
 
     /** Server outbox retries retain their storage identity, independently of sensor sequences. */
     public boolean serverClipReference() {
@@ -142,11 +156,6 @@ public final class Envelope implements Serializable {
                 "producer_origin".equals(h.key()) && h.value() != null
                         && "clip-upload".equals(new String(h.value(), StandardCharsets.UTF_8)));
     }
-    public String dedupKey() {
-        if (validationError != null) return "invalid\u0000" + topic + "\u0000" + sourcePartition;
-        return mqtt() ? vehicleId + "\u0000" + bootId + "\u0000" + streamId() : vehicleId;
-    }
-
     /** 헤더 하나를 문자열로. 없으면 null. */
     private static String header(ConsumerRecord<byte[], byte[]> r, String key) {
         var h = r.headers().lastHeader(key);

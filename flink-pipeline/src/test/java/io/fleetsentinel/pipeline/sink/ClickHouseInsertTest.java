@@ -1,5 +1,9 @@
 package io.fleetsentinel.pipeline.sink;
 
+import io.fleetsentinel.gateway.proto.DoubleVector;
+import io.fleetsentinel.gateway.proto.PerceptionObject;
+import io.fleetsentinel.gateway.proto.SegmentRef;
+import io.fleetsentinel.gateway.proto.VehicleSignal;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.fleetsentinel.pipeline.model.Decoded;
@@ -7,48 +11,46 @@ import io.fleetsentinel.pipeline.model.Envelope;
 import io.fleetsentinel.pipeline.source.TelemetryRecordMapper;
 import java.lang.reflect.Proxy;
 import java.sql.PreparedStatement;
-import java.sql.Timestamp;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import org.apache.avro.Schema;
-import org.apache.avro.generic.GenericData;
-import org.apache.avro.generic.GenericRecord;
-import org.apache.avro.util.Utf8;
+import java.util.Properties;
+import java.util.UUID;
 import org.apache.flink.api.common.ExecutionConfig;
 import org.apache.flink.api.common.typeinfo.TypeInformation;
 import org.apache.flink.core.memory.DataInputDeserializer;
 import org.apache.flink.core.memory.DataOutputSerializer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
-/** Avro → 타입 모델 → Flink 직렬화 → INSERT의 모든 컬럼을 대조한다. */
+/** Protobuf → 타입 모델 → Flink 직렬화 → INSERT의 모든 컬럼을 대조한다. */
 class ClickHouseInsertTest {
     private final Envelope envelope = new Envelope("v1", "boot", 7, "test", new byte[0], "test");
     private static final long MICROS = 1_700_000_000_123456L;
-    private static final Timestamp TIME = Timestamp.from(Instant.parse("2023-11-14T22:13:20.123456Z"));
+    private static final OffsetDateTime TIME = OffsetDateTime.parse("2023-11-14T22:13:20.123456Z");
 
     @Test
     void signalColumnsKeepTypedValuesAndNullCoordinates() throws Exception {
-        GenericRecord record = record("vehicle-signal.avsc");
-        record.put("channel", new Utf8("ego_pose"));
-        record.put("values_num", Map.of(new Utf8("speed"), 3.5));
-        record.put("values_vec", Map.of(new Utf8("translation"), List.of(1.0, 2.0, 3.0)));
-        record.put("values_str", Map.of(new Utf8("location"), new Utf8("test")));
+        var vector = List.of(30.0051493062403, 47.50000002318815, 0.29068038472891716);
+        var wire = signal().putValuesNum("speed", 3.5)
+                .putValuesVec("translation", DoubleVector.newBuilder().addAllValues(vector).build())
+                .putValuesStr("location", "test").build();
+        var record = VehicleSignal.parseFrom(wire.toByteArray());
         Decoded decoded = roundTrip(TelemetryRecordMapper.signal(envelope, record, 0.0, null));
         assertThat(decoded.isEgoPose()).isTrue();
         assertThat(decoded.signalNumber("speed")).isEqualTo(3.5);
         assertThat(decoded.signalLocation()).isEqualTo("test");
         assertColumns(decoded, fields(
                 "scene_id", "scene_id", "channel", "ego_pose", "sensor_time", TIME, "log_time", TIME,
-                "values_num", Map.of("speed", 3.5), "values_vec", Map.of("translation", List.of(1.0, 2.0, 3.0)),
+                "values_num", Map.of("speed", 3.5), "values_vec", Map.of("translation", vector),
                 "values_str", Map.of("location", "test"), "lat", 0.0, "lon", null));
     }
 
     @Test
     void perceptionColumnsKeepGeometryAndNullableAttribute() throws Exception {
-        GenericRecord record = record("perception-object.avsc");
-        record.put("attribute", null);
+        var record = perception();
         Decoded decoded = roundTrip(TelemetryRecordMapper.perception(envelope, record, null, 0.0));
         assertThat(decoded.numLidarPoints()).isEqualTo(17);
         assertColumns(decoded, fields(
@@ -63,11 +65,7 @@ class ClickHouseInsertTest {
 
     @Test
     void segmentColumnsKeepTimesAndCalibration() throws Exception {
-        GenericRecord record = record("segment-ref.avsc");
-        record.put("scene_id", null);
-        record.put("drop_reason", null);
-        record.put("size_bytes", 1024L);
-        record.put("calibration", Map.of(new Utf8("CAM"), new Utf8("{}")));
+        var record = segment().setSizeBytes(1024).build();
         Decoded decoded = roundTrip(TelemetryRecordMapper.segment(envelope, record));
         assertColumns(decoded, fields(
                 "segment_id", "segment_id", "scene_id", null, "blob_uri", "blob_uri",
@@ -76,12 +74,88 @@ class ClickHouseInsertTest {
                 "state", "UPLOADED", "drop_reason", null, "calibration", Map.of("CAM", "{}")));
     }
 
+    @Test
+    @EnabledIfEnvironmentVariable(named = "RUN_CLICKHOUSE_INTEGRATION", matches = "1")
+    void realSinkKeepsPrecisionAndWritesAllThreePayloadKinds() throws Exception {
+        String url = System.getenv("CLICKHOUSE_TEST_URL");
+        assertThat(url).as("disposable ClickHouse with repository schema").isNotBlank();
+        String vehicle = "jdbc-regression-" + UUID.randomUUID();
+        var identity = new Envelope(vehicle, "boot", 0, "test", new byte[0], "test");
+        double precise = 3.022550142306524e-5;
+        var signal = signal().putValuesNum("speed", precise)
+                .putValuesVec("translation", DoubleVector.newBuilder()
+                        .addAllValues(List.of(precise, 47.50000002318815, 0.29)).build())
+                .putValuesStr("note", "quote'\\slash\nline").build();
+        var perception = perception();
+        var segment = segment().build();
+
+        var sink = new ClickHouseSink(url, "fleet", "fleet", 3);
+        try {
+            sink.open(null);
+            sink.invoke(TelemetryRecordMapper.signal(identity, signal, 0.0, null), null);
+            sink.invoke(TelemetryRecordMapper.perception(identity, perception, null, 0.0), null);
+            sink.invoke(TelemetryRecordMapper.segment(identity, segment), null);
+        } finally {
+            sink.close();
+        }
+        var properties = new Properties();
+        properties.setProperty("user", "fleet");
+        properties.setProperty("password", "fleet");
+        try (var connection = new com.clickhouse.jdbc.ClickHouseDriver().connect(url, properties);
+             var statement = connection.createStatement()) {
+            // The RowBinary driver omits the projected column list on the wire.
+            // Detect schema additions/reordering before they can misalign rows.
+            for (var insert : ClickHouseInsert.values()) {
+                String table = insert.sql().split("\\s+")[2];
+                String columns = insert.sql().substring(insert.sql().indexOf('(') + 1, insert.sql().indexOf(')'));
+                var expectedColumns = java.util.Arrays.stream(columns.split(",")).map(String::trim).toList();
+                var actualColumns = new java.util.ArrayList<String>();
+                try (var schema = statement.executeQuery("DESCRIBE TABLE " + table)) {
+                    while (schema.next()) actualColumns.add(schema.getString("name"));
+                }
+                assertThat(actualColumns).isEqualTo(expectedColumns);
+            }
+            try (var rows = statement.executeQuery("SELECT values_num['speed'], values_vec['translation'][1], "
+                    + "values_vec['translation'][2], toUnixTimestamp64Micro(sensor_time), values_str['note'], "
+                    + "isNull(lon) FROM fleet.signals WHERE vehicle_id='" + vehicle + "'")) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getDouble(1)).isEqualTo(precise);
+                assertThat(rows.getDouble(2)).isEqualTo(precise);
+                assertThat(rows.getDouble(3)).isEqualTo(47.50000002318815);
+                assertThat(rows.getLong(4)).isEqualTo(MICROS);
+                assertThat(rows.getString(5)).isEqualTo("quote'\\slash\nline");
+                assertThat(rows.getInt(6)).isEqualTo(1);
+                assertThat(rows.next()).isFalse();
+            }
+            try (var rows = statement.executeQuery("SELECT center_x, isNull(attribute), num_lidar_pts, "
+                    + "toUnixTimestamp64Micro(sensor_time) FROM fleet.perception WHERE vehicle_id='" + vehicle + "'")) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getDouble(1)).isEqualTo(6.25);
+                assertThat(rows.getInt(2)).isEqualTo(1);
+                assertThat(rows.getInt(3)).isEqualTo(17);
+                assertThat(rows.getLong(4)).isEqualTo(MICROS);
+                assertThat(rows.next()).isFalse();
+            }
+            try (var rows = statement.executeQuery("SELECT sensor_channels[1], calibration['CAM'], "
+                    + "toUnixTimestamp64Micro(t_start), isNull(scene_id), toString(state) "
+                    + "FROM fleet.segments WHERE vehicle_id='" + vehicle + "'")) {
+                assertThat(rows.next()).isTrue();
+                assertThat(rows.getString(1)).isEqualTo("CAM");
+                assertThat(rows.getString(2)).isEqualTo("{}");
+                assertThat(rows.getLong(3)).isEqualTo(MICROS);
+                assertThat(rows.getInt(4)).isEqualTo(1);
+                assertThat(rows.getString(5)).isEqualTo("UPLOADED");
+                assertThat(rows.next()).isFalse();
+            }
+        }
+    }
+
     private static Decoded roundTrip(Decoded input) throws Exception {
         var serializer = TypeInformation.of(Decoded.class).createSerializer(new ExecutionConfig().getSerializerConfig());
         var bytes = new DataOutputSerializer(1024);
         serializer.serialize(input, bytes);
         Decoded output = serializer.deserialize(new DataInputDeserializer(bytes.getCopyOfBuffer()));
-        assertThat(output.eventTimeMillis()).isEqualTo(TIME.getTime());
+        assertThat(output.eventTimeMillis()).isEqualTo(TIME.toInstant().toEpochMilli());
         return output;
     }
 
@@ -99,7 +173,11 @@ class ClickHouseInsertTest {
                     }
                     throw new UnsupportedOperationException(method.getName());
                 });
+        Instant before = Instant.now();
         insert.bind(statement, row);
+        var ingestTime = (OffsetDateTime) actual.remove("ingest_time");
+        assertThat(ingestTime.getOffset()).isEqualTo(java.time.ZoneOffset.UTC);
+        assertThat(ingestTime.toInstant()).isBetween(before, Instant.now());
         expected.put("vehicle_id", "v1");
         expected.put("boot_id", "boot");
         expected.put("seq", 7L);
@@ -107,27 +185,24 @@ class ClickHouseInsertTest {
         assertThat(insert.sql().chars().filter(c -> c == '?').count()).isEqualTo(names.length);
     }
 
-    private static GenericRecord record(String filename) throws Exception {
-        try (var stream = ClickHouseInsertTest.class.getResourceAsStream("/schemas/" + filename)) {
-            Schema schema = new Schema.Parser().parse(stream);
-            var record = new GenericData.Record(schema);
-            for (var field : schema.getFields()) {
-                Schema type = field.schema();
-                if (type.getType() == Schema.Type.UNION) type = type.getTypes().get(1);
-                Object value = switch (type.getType()) {
-                    case STRING -> new Utf8(field.name());
-                    case LONG -> MICROS;
-                    case INT -> field.pos();
-                    case DOUBLE -> field.pos() + 0.25;
-                    case MAP -> Map.of();
-                    case ARRAY -> List.of(new Utf8("CAM"));
-                    case ENUM -> new GenericData.EnumSymbol(type, "UPLOADED");
-                    default -> throw new IllegalArgumentException(type.toString());
-                };
-                record.put(field.name(), value);
-            }
-            return record;
-        }
+    private static VehicleSignal.Builder signal() {
+        return VehicleSignal.newBuilder().setSceneId("scene_id").setChannel("ego_pose")
+                .setSensorTime(MICROS).setLogTime(MICROS);
+    }
+
+    private static PerceptionObject perception() {
+        return PerceptionObject.newBuilder().setSceneId("scene_id").setSampleId("sample_id")
+                .setTrackId("track_id").setCategory("category").setVisibility("visibility").setSensorTime(MICROS)
+                .setCenterX(6.25).setCenterY(7.25).setCenterZ(8.25).setSizeW(9.25).setSizeL(10.25).setSizeH(11.25)
+                .setRotW(12.25).setRotX(13.25).setRotY(14.25).setRotZ(15.25)
+                .setNumLidarPts(17).setNumRadarPts(18).build();
+    }
+
+    private static SegmentRef.Builder segment() {
+        return SegmentRef.newBuilder().setSegmentId("segment_id").setBlobUri("blob_uri")
+                .setTStart(MICROS).setTEnd(MICROS).addSensorChannels("CAM")
+                .setChecksum("checksum").setState(SegmentRef.State.UPLOADED)
+                .setSampleCount(8).setSizeBytes(MICROS).putCalibration("CAM", "{}");
     }
 
     private static Map<String, Object> fields(Object... pairs) {

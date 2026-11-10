@@ -24,7 +24,7 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x0cingest.proto\x12\x17\x66leetsentinel.ingest.v1\"_\n\x0cIngestRecord\x12\x0b\n\x03seq\x18\x01 \x01(\x04\x12\x31\n\x04kind\x18\x02 \x01(\x0e\x32#.fleetsentinel.ingest.v1.RecordKind\x12\x0f\n\x07payload\x18\x03 \x01(\x0c\"\x16\n\x03\x41\x63k\x12\x0f\n\x07\x61\x63k_seq\x18\x01 \x01(\x04*z\n\nRecordKind\x12\x1b\n\x17RECORD_KIND_UNSPECIFIED\x10\x00\x12\x16\n\x12RECORD_KIND_SIGNAL\x10\x01\x12\x1b\n\x17RECORD_KIND_SEGMENT_REF\x10\x02\x12\x1a\n\x16RECORD_KIND_PERCEPTION\x10\x03\x32[\n\x06Ingest\x12Q\n\x06Stream\x12%.fleetsentinel.ingest.v1.IngestRecord\x1a\x1c.fleetsentinel.ingest.v1.Ack(\x01\x30\x01\x42/\n\x1eio.fleetsentinel.gateway.protoB\x0bIngestProtoP\x01\x62\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x0cingest.proto\x12\x17\x66leetsentinel.ingest.v1\"\x93\x02\n\x0cIngestRecord\x12\x0b\n\x03seq\x18\x01 \x01(\x04\x12\x31\n\x04kind\x18\x02 \x01(\x0e\x32#.fleetsentinel.ingest.v1.RecordKind\x12\x38\n\x06signal\x18\x04 \x01(\x0b\x32&.fleetsentinel.ingest.v1.VehicleSignalH\x00\x12?\n\nperception\x18\x05 \x01(\x0b\x32).fleetsentinel.ingest.v1.PerceptionObjectH\x00\x12:\n\x0bsegment_ref\x18\x06 \x01(\x0b\x32#.fleetsentinel.ingest.v1.SegmentRefH\x00\x42\x06\n\x04\x62odyJ\x04\x08\x03\x10\x04\"\xf7\x03\n\rVehicleSignal\x12\x10\n\x08scene_id\x18\x01 \x01(\t\x12\x0f\n\x07\x63hannel\x18\x02 \x01(\t\x12\x13\n\x0bsensor_time\x18\x03 \x01(\x03\x12\x10\n\x08log_time\x18\x04 \x01(\x03\x12I\n\nvalues_num\x18\x05 \x03(\x0b\x32\x35.fleetsentinel.ingest.v1.VehicleSignal.ValuesNumEntry\x12I\n\nvalues_vec\x18\x06 \x03(\x0b\x32\x35.fleetsentinel.ingest.v1.VehicleSignal.ValuesVecEntry\x12I\n\nvalues_str\x18\x07 \x03(\x0b\x32\x35.fleetsentinel.ingest.v1.VehicleSignal.ValuesStrEntry\x1a\x30\n\x0eValuesNumEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12\r\n\x05value\x18\x02 \x01(\x01:\x02\x38\x01\x1aW\n\x0eValuesVecEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12\x34\n\x05value\x18\x02 \x01(\x0b\x32%.fleetsentinel.ingest.v1.DoubleVector:\x02\x38\x01\x1a\x30\n\x0eValuesStrEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12\r\n\x05value\x18\x02 \x01(\t:\x02\x38\x01\"\x1e\n\x0c\x44oubleVector\x12\x0e\n\x06values\x18\x01 \x03(\x01\"\xfa\x02\n\x10PerceptionObject\x12\x10\n\x08scene_id\x18\x01 \x01(\t\x12\x11\n\tsample_id\x18\x02 \x01(\t\x12\x13\n\x0bsensor_time\x18\x03 \x01(\x03\x12\x10\n\x08track_id\x18\x04 \x01(\t\x12\x10\n\x08\x63\x61tegory\x18\x05 \x01(\t\x12\x16\n\tattribute\x18\x06 \x01(\tH\x00\x88\x01\x01\x12\x10\n\x08\x63\x65nter_x\x18\x07 \x01(\x01\x12\x10\n\x08\x63\x65nter_y\x18\x08 \x01(\x01\x12\x10\n\x08\x63\x65nter_z\x18\t \x01(\x01\x12\x0e\n\x06size_w\x18\n \x01(\x01\x12\x0e\n\x06size_l\x18\x0b \x01(\x01\x12\x0e\n\x06size_h\x18\x0c \x01(\x01\x12\r\n\x05rot_w\x18\r \x01(\x01\x12\r\n\x05rot_x\x18\x0e \x01(\x01\x12\r\n\x05rot_y\x18\x0f \x01(\x01\x12\r\n\x05rot_z\x18\x10 \x01(\x01\x12\x12\n\nvisibility\x18\x11 \x01(\t\x12\x15\n\rnum_lidar_pts\x18\x12 \x01(\x05\x12\x15\n\rnum_radar_pts\x18\x13 \x01(\x05\x42\x0c\n\n_attribute\"\x88\x01\n\x12MqttTelemetryBatch\x12\x12\n\nvehicle_id\x18\x01 \x01(\t\x12\x0f\n\x07\x62oot_id\x18\x02 \x01(\t\x12\x0e\n\x06stream\x18\x03 \x01(\t\x12=\n\x07records\x18\x04 \x03(\x0b\x32,.fleetsentinel.ingest.v1.MqttTelemetryRecord\"\xc1\x01\n\x13MqttTelemetryRecord\x12\x0b\n\x03seq\x18\x01 \x01(\x04\x12\x1a\n\x12report_interval_ms\x18\x02 \x01(\r\x12\x38\n\x06signal\x18\x03 \x01(\x0b\x32&.fleetsentinel.ingest.v1.VehicleSignalH\x00\x12?\n\nperception\x18\x04 \x01(\x0b\x32).fleetsentinel.ingest.v1.PerceptionObjectH\x00\x42\x06\n\x04\x62ody\"\xe9\x03\n\nSegmentRef\x12\x12\n\nsegment_id\x18\x01 \x01(\t\x12\x15\n\x08scene_id\x18\x02 \x01(\tH\x00\x88\x01\x01\x12\x10\n\x08\x62lob_uri\x18\x03 \x01(\t\x12\x0f\n\x07t_start\x18\x04 \x01(\x03\x12\r\n\x05t_end\x18\x05 \x01(\x03\x12\x17\n\x0fsensor_channels\x18\x06 \x03(\t\x12\x12\n\nsize_bytes\x18\x07 \x01(\x03\x12\x10\n\x08\x63hecksum\x18\x08 \x01(\t\x12\x14\n\x0csample_count\x18\t \x01(\x05\x12\x38\n\x05state\x18\n \x01(\x0e\x32).fleetsentinel.ingest.v1.SegmentRef.State\x12\x18\n\x0b\x64rop_reason\x18\x0b \x01(\tH\x01\x88\x01\x01\x12I\n\x0b\x63\x61libration\x18\x0c \x03(\x0b\x32\x34.fleetsentinel.ingest.v1.SegmentRef.CalibrationEntry\x1a\x32\n\x10\x43\x61librationEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12\r\n\x05value\x18\x02 \x01(\t:\x02\x38\x01\"9\n\x05State\x12\x15\n\x11STATE_UNSPECIFIED\x10\x00\x12\x0c\n\x08UPLOADED\x10\x01\x12\x0b\n\x07\x44ROPPED\x10\x02\x42\x0b\n\t_scene_idB\x0e\n\x0c_drop_reason\"\xc0\x07\n\x0b\x44lqEnvelope\x12\x1d\n\x10original_payload\x18\x01 \x01(\x0cH\x00\x88\x01\x01\x12\x44\n\x0b\x65rror_class\x18\x02 \x01(\x0e\x32/.fleetsentinel.ingest.v1.DlqEnvelope.ErrorClass\x12\x14\n\x0c\x65rror_detail\x18\x03 \x01(\t\x12\x1b\n\x13source_subscription\x18\x04 \x01(\t\x12\x15\n\rpipeline_step\x18\x05 \x01(\t\x12\x17\n\x0fprocessing_time\x18\x06 \x01(\x03\x12\x0f\n\x07\x61ttempt\x18\x07 \x01(\x05\x12\x16\n\x0e\x66ormat_version\x18\x08 \x01(\x05\x12\x1d\n\x10source_partition\x18\t \x01(\x05H\x01\x88\x01\x01\x12\x1a\n\rsource_offset\x18\n \x01(\x03H\x02\x88\x01\x01\x12\x17\n\nsource_key\x18\x0b \x01(\x0cH\x03\x88\x01\x01\x12H\n\x0esource_headers\x18\x0c \x03(\x0b\x32\x30.fleetsentinel.ingest.v1.DlqEnvelope.KafkaHeader\x12\x17\n\nvehicle_id\x18\r \x01(\tH\x04\x88\x01\x01\x12\x14\n\x07\x62oot_id\x18\x0e \x01(\tH\x05\x88\x01\x01\x12\x1b\n\x0esource_boot_id\x18\x0f \x01(\tH\x06\x88\x01\x01\x12\x10\n\x03seq\x18\x10 \x01(\x03H\x07\x88\x01\x01\x12\x11\n\x04kind\x18\x11 \x01(\tH\x08\x88\x01\x01\x12\x16\n\tstream_id\x18\x12 \x01(\tH\t\x88\x01\x01\x12\x1f\n\x12report_interval_ms\x18\x13 \x01(\x03H\n\x88\x01\x01\x1a\x38\n\x0bKafkaHeader\x12\x0b\n\x03key\x18\x01 \x01(\t\x12\x12\n\x05value\x18\x02 \x01(\x0cH\x00\x88\x01\x01\x42\x08\n\x06_value\"\x8e\x01\n\nErrorClass\x12\x1b\n\x17\x45RROR_CLASS_UNSPECIFIED\x10\x00\x12\x11\n\rPARSE_FAILURE\x10\x01\x12\x1d\n\x19SCHEMA_VALIDATION_FAILURE\x10\x02\x12\x19\n\x15\x42USINESS_RULE_FAILURE\x10\x03\x12\x16\n\x12SINK_WRITE_FAILURE\x10\x04\x42\x13\n\x11_original_payloadB\x13\n\x11_source_partitionB\x10\n\x0e_source_offsetB\r\n\x0b_source_keyB\r\n\x0b_vehicle_idB\n\n\x08_boot_idB\x11\n\x0f_source_boot_idB\x06\n\x04_seqB\x07\n\x05_kindB\x0c\n\n_stream_idB\x15\n\x13_report_interval_ms\"\x16\n\x03\x41\x63k\x12\x0f\n\x07\x61\x63k_seq\x18\x01 \x01(\x04*z\n\nRecordKind\x12\x1b\n\x17RECORD_KIND_UNSPECIFIED\x10\x00\x12\x16\n\x12RECORD_KIND_SIGNAL\x10\x01\x12\x1b\n\x17RECORD_KIND_SEGMENT_REF\x10\x02\x12\x1a\n\x16RECORD_KIND_PERCEPTION\x10\x03\x32\xb7\x01\n\x06Ingest\x12Q\n\x06Stream\x12%.fleetsentinel.ingest.v1.IngestRecord\x1a\x1c.fleetsentinel.ingest.v1.Ack(\x01\x30\x01\x12Z\n\x0fStreamTelemetry\x12%.fleetsentinel.ingest.v1.IngestRecord\x1a\x1c.fleetsentinel.ingest.v1.Ack(\x01\x30\x01\x42/\n\x1eio.fleetsentinel.gateway.protoB\x0bIngestProtoP\x01\x62\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -32,12 +32,48 @@ _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'ingest_pb2', _globals)
 if not _descriptor._USE_C_DESCRIPTORS:
   _globals['DESCRIPTOR']._loaded_options = None
   _globals['DESCRIPTOR']._serialized_options = b'\n\036io.fleetsentinel.gateway.protoB\013IngestProtoP\001'
-  _globals['_RECORDKIND']._serialized_start=162
-  _globals['_RECORDKIND']._serialized_end=284
-  _globals['_INGESTRECORD']._serialized_start=41
-  _globals['_INGESTRECORD']._serialized_end=136
-  _globals['_ACK']._serialized_start=138
-  _globals['_ACK']._serialized_end=160
-  _globals['_INGEST']._serialized_start=286
-  _globals['_INGEST']._serialized_end=377
+  _globals['_VEHICLESIGNAL_VALUESNUMENTRY']._loaded_options = None
+  _globals['_VEHICLESIGNAL_VALUESNUMENTRY']._serialized_options = b'8\001'
+  _globals['_VEHICLESIGNAL_VALUESVECENTRY']._loaded_options = None
+  _globals['_VEHICLESIGNAL_VALUESVECENTRY']._serialized_options = b'8\001'
+  _globals['_VEHICLESIGNAL_VALUESSTRENTRY']._loaded_options = None
+  _globals['_VEHICLESIGNAL_VALUESSTRENTRY']._serialized_options = b'8\001'
+  _globals['_SEGMENTREF_CALIBRATIONENTRY']._loaded_options = None
+  _globals['_SEGMENTREF_CALIBRATIONENTRY']._serialized_options = b'8\001'
+  _globals['_RECORDKIND']._serialized_start=3052
+  _globals['_RECORDKIND']._serialized_end=3174
+  _globals['_INGESTRECORD']._serialized_start=42
+  _globals['_INGESTRECORD']._serialized_end=317
+  _globals['_VEHICLESIGNAL']._serialized_start=320
+  _globals['_VEHICLESIGNAL']._serialized_end=823
+  _globals['_VEHICLESIGNAL_VALUESNUMENTRY']._serialized_start=636
+  _globals['_VEHICLESIGNAL_VALUESNUMENTRY']._serialized_end=684
+  _globals['_VEHICLESIGNAL_VALUESVECENTRY']._serialized_start=686
+  _globals['_VEHICLESIGNAL_VALUESVECENTRY']._serialized_end=773
+  _globals['_VEHICLESIGNAL_VALUESSTRENTRY']._serialized_start=775
+  _globals['_VEHICLESIGNAL_VALUESSTRENTRY']._serialized_end=823
+  _globals['_DOUBLEVECTOR']._serialized_start=825
+  _globals['_DOUBLEVECTOR']._serialized_end=855
+  _globals['_PERCEPTIONOBJECT']._serialized_start=858
+  _globals['_PERCEPTIONOBJECT']._serialized_end=1236
+  _globals['_MQTTTELEMETRYBATCH']._serialized_start=1239
+  _globals['_MQTTTELEMETRYBATCH']._serialized_end=1375
+  _globals['_MQTTTELEMETRYRECORD']._serialized_start=1378
+  _globals['_MQTTTELEMETRYRECORD']._serialized_end=1571
+  _globals['_SEGMENTREF']._serialized_start=1574
+  _globals['_SEGMENTREF']._serialized_end=2063
+  _globals['_SEGMENTREF_CALIBRATIONENTRY']._serialized_start=1925
+  _globals['_SEGMENTREF_CALIBRATIONENTRY']._serialized_end=1975
+  _globals['_SEGMENTREF_STATE']._serialized_start=1977
+  _globals['_SEGMENTREF_STATE']._serialized_end=2034
+  _globals['_DLQENVELOPE']._serialized_start=2066
+  _globals['_DLQENVELOPE']._serialized_end=3026
+  _globals['_DLQENVELOPE_KAFKAHEADER']._serialized_start=2650
+  _globals['_DLQENVELOPE_KAFKAHEADER']._serialized_end=2706
+  _globals['_DLQENVELOPE_ERRORCLASS']._serialized_start=2709
+  _globals['_DLQENVELOPE_ERRORCLASS']._serialized_end=2851
+  _globals['_ACK']._serialized_start=3028
+  _globals['_ACK']._serialized_end=3050
+  _globals['_INGEST']._serialized_start=3177
+  _globals['_INGEST']._serialized_end=3360
 # @@protoc_insertion_point(module_scope)
