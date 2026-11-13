@@ -4,7 +4,9 @@ import queue
 
 import pytest
 
-from fleetsentinel_ingest.collection_policy import Collector
+from tests.telemetry_fixtures import signal_payload
+from fleetsentinel_ingest.telemetry_codec import encode_signal
+from fleetsentinel_ingest.collection_policy import Collector, Policy
 from fleetsentinel_ingest.mqtt_contract import Batch, ack_for, canonical
 from fleetsentinel_ingest.mqtt_runtime import EdgeRuntime
 from fleetsentinel_ingest.telemetry_store import TelemetryStore
@@ -88,7 +90,7 @@ def test_given_sqlite_full_when_tick_retries_then_keep_inputs_and_existing_ack_p
     with TelemetryStore(tmp_path / "edge.sqlite", "v1", max_db_bytes=256 * 1024) as store:
         conn, samples = FakeConnection(), queue.Queue()
         runtime = EdgeRuntime(Collector(store), conn, samples)
-        store.enqueue("event", "signal", b"keep", 0)
+        store.enqueue("event", "signal", signal_payload(b"keep"), 0)
         store.batch("event")  # Already persisted batch can still drain during pressure.
         store.db.executescript("""
             CREATE TABLE padding(data BLOB);
@@ -116,9 +118,9 @@ def test_given_sqlite_full_when_tick_retries_then_keep_inputs_and_existing_ack_p
 
 
 def test_pressure_keeps_pending_input_commands_and_uploads_alive(tmp_path, caplog):
-    with TelemetryStore(tmp_path / "edge.sqlite", "v1", max_pending_bytes=80) as store:
+    with TelemetryStore(tmp_path / "edge.sqlite", "v1", max_pending_bytes=2 * len(encode_signal(signal(channel="ms_imu")))) as store:
         conn, samples = FakeConnection(), queue.Queue(maxsize=128)
-        runtime = EdgeRuntime(Collector(store, clock=lambda: 1000), conn, samples)
+        runtime = EdgeRuntime(Collector(store, Policy(delivery_mode="sampled"), clock=lambda: 1000), conn, samples)
         samples.put(json.dumps({"signal": signal(channel="ms_imu"), "anomaly": True}))
         samples.put(json.dumps(signal()))
         samples.put(json.dumps(signal(2000, channel="fleet_status")))
@@ -146,15 +148,15 @@ def test_pressure_keeps_pending_input_commands_and_uploads_alive(tmp_path, caplo
 
 def test_full_outbox_restart_and_network_recovery_drain_before_readmitting(tmp_path):
     path = tmp_path / "edge.sqlite"
-    with TelemetryStore(path, "v1", max_pending_bytes=80) as store:
-        store.enqueue("event", "signal", b"x" * 80, 1000)
+    with TelemetryStore(path, "v1", max_pending_bytes=len(signal_payload(b"x" * 80))) as store:
+        store.enqueue("event", "signal", signal_payload(b"x" * 80), 1000)
         original = store.batch("event").wire()
-    with TelemetryStore(path, "v1", max_pending_bytes=80) as store:
+    with TelemetryStore(path, "v1", max_pending_bytes=len(signal_payload(b"x" * 80))) as store:
         conn, samples = FakeConnection(), queue.Queue(maxsize=128)
         conn.online = False
         samples.put(json.dumps(signal()))
         samples.put(json.dumps(signal(2000)))
-        runtime = EdgeRuntime(Collector(store), conn, samples)
+        runtime = EdgeRuntime(Collector(store, Policy(delivery_mode="sampled")), conn, samples)
         for now in (1000, 2000, 3000):
             runtime.tick(now, now)
         assert runtime.blocked
@@ -172,9 +174,9 @@ def test_full_outbox_restart_and_network_recovery_drain_before_readmitting(tmp_p
 
 
 def test_full_outbox_history_command_is_reported_and_diagnostic_still_works(tmp_path):
-    with TelemetryStore(tmp_path / "edge.sqlite", "v1", max_pending_bytes=80) as store:
-        store.record_local(b"history", 1000)
-        store.enqueue("event", "signal", b"x" * 80, 1000)
+    with TelemetryStore(tmp_path / "edge.sqlite", "v1", max_pending_bytes=len(signal_payload(b"x" * 80))) as store:
+        store.record_local(signal_payload(b"history"), 1000)
+        store.enqueue("event", "signal", signal_payload(b"x" * 80), 1000)
         conn = FakeConnection()
         runtime = EdgeRuntime(Collector(store, clock=lambda: 1000), conn, queue.Queue())
         for command in (
@@ -243,10 +245,14 @@ def test_cli_drains_anomaly_and_next_input_without_exiting_on_capacity(tmp_path,
     monkeypatch.setattr(cli.time, "sleep", lambda seconds: None)
     monkeypatch.setattr(cli.time, "time", lambda: 1.0)
     monkeypatch.setattr(sys, "argv", ["mqtt_ingest.py", "edge", "--client-id", "v1", "--vehicle", "v1",
-                                     "--db", str(database), "--max-pending-bytes", "80",
+                                     "--db", str(database), "--max-pending-bytes",
+                                     str(2 * len(encode_signal(signal(channel="ms_imu")))),
                                      "--ca", "unused", "--cert", "unused", "--key", "unused"])
     monkeypatch.setattr(sys, "stdin", io.StringIO("\n".join([
         json.dumps({"signal": signal(channel="ms_imu"), "anomaly": True}), json.dumps(signal())])))
+    policy_file = tmp_path / "policy.json"
+    policy_file.write_text(json.dumps({"delivery_mode": "sampled"}))
+    sys.argv.extend(["--policy", str(policy_file)])
     cli.main()
     assert conn.closed
     assert conn.uploads == ["fleet/v1/v1/up/event", "fleet/v1/v1/up/history", "fleet/v1/v1/up/status"]

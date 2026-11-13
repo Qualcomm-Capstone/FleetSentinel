@@ -17,9 +17,11 @@ import uuid
 
 import pytest
 
+from tests.telemetry_fixtures import signal_payload
 from fleetsentinel_ingest.collection_policy import Collector
+from fleetsentinel_ingest.transmission import TransmissionScheduler
 from fleetsentinel_ingest.mqtt_bridge import Bridge
-from fleetsentinel_ingest.mqtt_contract import BINARY_MAGIC, Batch, canonical
+from fleetsentinel_ingest.mqtt_contract import PROTOBUF_MAGIC, canonical
 from fleetsentinel_ingest.mqtt_runtime import Connection, EdgePump, EdgeRuntime, KafkaWriter, edge_receive
 from fleetsentinel_ingest.telemetry_store import TelemetryStore
 
@@ -29,7 +31,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 def run(*args):
-    return subprocess.check_output(args, text=True, stderr=subprocess.STDOUT).strip()
+    # A wedged Docker daemon must fail the gate instead of hanging fixture cleanup.
+    return subprocess.check_output(args, text=True, stderr=subprocess.STDOUT, timeout=60).strip()
 
 
 def until(predicate, timeout=15):
@@ -92,7 +95,7 @@ def test_mtls_acl_kafka_ack_loss_restart_and_downlink(broker, tmp_path):
                 writes.append((payload, headers, completed))
         bridge = Bridge(Kafka(), bridge_connection.publish)
         pump = EdgePump(store, edge.publish, retry_ms=100)
-        store.enqueue("event", "signal", b"test-avro", 1000)
+        store.enqueue("event", "signal", signal_payload(b"test-protobuf"), 1000)
         pump.tick(1000)
         until(lambda: (bridge_connection.drain(bridge.receive), len(writes) == 1)[1])
         assert store.pending() == 1  # MQTT delivery alone does not release the record.
@@ -142,7 +145,7 @@ def test_mtls_acl_kafka_ack_loss_restart_and_downlink(broker, tmp_path):
         # Broker restart: edge outbox, not broker persistence, is the upload source of truth.
         run("docker", "restart", "--time", "2", broker[2])
         assert int(run("docker", "port", broker[2], "8883/tcp").rsplit(":", 1)[1]) == broker[0], "test broker endpoint changed on restart"
-        store.enqueue("event", "signal", b"after-broker-restart", int(time.time() * 1000))
+        store.enqueue("event", "signal", signal_payload(b"after-broker-restart"), int(time.time() * 1000))
         pump = EdgePump(store, edge.publish, retry_ms=100)
         next_completion = len(writes)
         def recovered():
@@ -218,7 +221,7 @@ def test_focus_anomaly_capacity_and_invalid_command_over_real_mqtt(broker, tmp_p
             while completed < len(writes):
                 writes[completed](None)
                 completed += 1
-            return samples.empty() and not runtime.pending and store.pending() == store.deferred_history() == 0
+            return samples.empty() and not runtime.pending and store.pending() == store.deferred_history() == store.scheduled() == 0
         until(recovered)
         assert not runtime.blocked
         assert store.ring_count() == 2
@@ -263,11 +266,9 @@ def kafka():
         run("docker", "stop", "--time", "2", container)
 
 
-@pytest.mark.parametrize("wire_version", [1, 2])
-def test_real_kafka_delivery_receipt_and_avro_contract(broker, kafka, tmp_path, wire_version):
+def test_real_kafka_delivery_receipt_and_payload_contract(broker, kafka, tmp_path):
     from confluent_kafka import Consumer
-    import fastavro
-    import io
+    from fleetsentinel_ingest.telemetry_codec import decode_protobuf
     edge = connect(broker, "vehicle-1", ["fleet/v1/vehicle-1/ack/+"])
     bridge_connection = connect(broker, "bridge", ["$share/ingestion/fleet/v1/+/up/+"])
     writer = KafkaWriter(kafka)
@@ -276,17 +277,13 @@ def test_real_kafka_delivery_receipt_and_avro_contract(broker, kafka, tmp_path, 
     consumer.subscribe(["telemetry.records"])
     try:
         with TelemetryStore(tmp_path / "edge.sqlite", "vehicle-1") as store:
-            collector = Collector(store)
             now = int(time.time() * 1000)
-            collector.observe(dict(scene_id="test", channel="fleet_status", sensor_time=now * 1000,
-                                   log_time=now * 1000, values_num={"speed_mps": 3.0}, values_vec={}, values_str={}))
-            batch = store.batch("status")
-            # Simulate an already-persisted v1 batch as well as a fresh v2 batch.
-            wire = Batch.create(batch.vehicle_id, batch.boot_id, batch.stream, batch.records,
-                                wire_version=wire_version).wire()
-            with store.atomic():
-                store.db.execute("UPDATE batches SET wire=? WHERE stream='status'", (wire,))
-            assert store.batch("status").wire().startswith(BINARY_MAGIC) == (wire_version == 2)
+            row = dict(scene_id="test", channel="fleet_status", sensor_time=now * 1000,
+                       log_time=now * 1000, values_num={"speed_mps": 3.0}, values_vec={}, values_str={})
+            collector = Collector(store)
+            collector.observe(row, now_ms=now)
+            TransmissionScheduler(collector).tick(now + 10001)
+            assert store.batch("status").wire().startswith(PROTOBUF_MAGIC)
             pump = EdgePump(store, edge.publish)
             bridge = Bridge(writer, bridge_connection.publish)
             pump.tick(now)
@@ -309,7 +306,8 @@ def test_real_kafka_delivery_receipt_and_avro_contract(broker, kafka, tmp_path, 
             assert headers["kind"] == b"RECORD_KIND_SIGNAL"
             assert headers["stream_id"] == b"status"
             assert headers["report_interval_ms"] == b"10000"
-            decoded = fastavro.schemaless_reader(io.BytesIO(record.value()), collector.schema)
+            assert headers["payload_format"] == b"protobuf-v1"
+            decoded = decode_protobuf("signal", record.value())
             assert decoded["values_num"]["speed_mps"] == 3.0
     finally:
         consumer.close()

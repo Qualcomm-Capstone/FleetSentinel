@@ -22,10 +22,11 @@ def validate_clip_command(command):
 
 @dataclass(frozen=True)
 class Policy:
+    delivery_mode: str = "batch"
     version: int = 0
-    normal_ms: int = 10000
-    min_ms: int = 1000
-    focus_ms: int = 1000
+    normal_ms: int = 500
+    min_ms: int = 100
+    focus_ms: int = 100
     focus_until_ms: int = 0
     channels: tuple[str, ...] = ("ego_pose", "fleet_status")
     focus_channels: tuple[str, ...] = ()
@@ -35,12 +36,15 @@ class Policy:
     anomaly_focus_ms: int = 30000
 
     def __post_init__(self):
+        if self.delivery_mode not in ("batch", "sampled"):
+            raise ValueError("delivery_mode must be batch or sampled")
         if any(type(v) is not int for v in (self.version, self.normal_ms, self.min_ms, self.focus_ms,
                                            self.focus_until_ms, self.history_ms, self.anomaly_focus_ms)):
             raise ValueError("policy times/version must be integers")
         if self.version < 0 or self.focus_until_ms < 0:
             raise ValueError("negative policy version/focus time")
-        if not 100 <= self.focus_ms <= self.normal_ms <= 60000 or not 100 <= self.min_ms <= self.normal_ms:
+        if (not 100 <= self.normal_ms <= 60000 or not 0 <= self.focus_ms <= self.normal_ms
+                or not 100 <= self.min_ms <= self.normal_ms):
             raise ValueError("invalid reporting interval")
         if not 0 <= self.history_ms <= 3600000 or not 0 < self.anomaly_focus_ms <= 300000:
             raise ValueError("history/focus exceeds policy bounds")
@@ -80,11 +84,14 @@ class Policy:
 
     def interval(self, now_ms, channel=None):
         normal = self.channel_intervals_ms.get(channel, self.normal_ms)
-        focused = not self.focus_channels or channel is None or channel in self.focus_channels
+        focused = (not self.focus_channels or "*" in self.focus_channels
+                   or channel is None or channel in self.focus_channels)
         return min(normal, self.focus_ms) if now_ms < self.focus_until_ms and focused else normal
 
     def selected(self, channel, now_ms):
-        return channel in self.channels or (now_ms < self.focus_until_ms and channel in self.focus_channels)
+        return ("*" in self.channels or channel in self.channels
+                or (now_ms < self.focus_until_ms
+                    and ("*" in self.focus_channels or channel in self.focus_channels)))
 
 
 class Collector:
@@ -100,6 +107,9 @@ class Collector:
         self.clock = clock or (lambda: int(time.time() * 1000))
         saved = store.get_meta("policy")
         self._policy = Policy(**json.loads(saved)) if saved else (policy or Policy())
+        if saved is None:
+            with store.atomic():
+                store.set_meta("policy", json.dumps(asdict(self._policy)))
         self.anomaly_until_ms = int(store.get_meta("anomaly_until_ms") or 0)
         self.last = {}
 
@@ -118,13 +128,14 @@ class Collector:
             raise ValueError("anomaly sensor_time must be nonnegative integer microseconds")
         payload = encode_signal(row)
         with self.store.atomic():
-            self.store.record_local(payload, now)
+            self.store.record_local(payload, now, delivery=(row["channel"], "signal")
+                                    if not anomaly and self.policy.delivery_mode == "batch" else None, sensor_time_us=event_us)
             policy = self.policy
             anomaly_until = self.anomaly_until_ms
             if anomaly:
                 anomaly_until = max(anomaly_until, now + policy.anomaly_focus_ms)
                 policy = replace(policy, focus_until_ms=max(policy.focus_until_ms, anomaly_until))
-                self.store.enqueue("event", "signal", payload, now, policy.focus_ms)
+                self.store.enqueue("event", "signal", payload, now, max(100, policy.focus_ms))
                 # Promotion occurs once per anomaly episode, not once per anomalous sample.
                 if self.anomaly_until_ms <= now:
                     self.store.defer_history(now - policy.history_ms, now)
@@ -153,10 +164,10 @@ class Collector:
             changed = previous and (row["values_str"] != previous[1]["values_str"] or any(
                 name in row["values_num"] and abs(row["values_num"][name] - previous[1]["values_num"].get(name, 0)) >= threshold
                 for name, threshold in policy.thresholds.items()))
-            if not anomaly and policy.selected(channel, now) and (
+            if policy.delivery_mode == "sampled" and not anomaly and policy.selected(channel, now) and (
                     elapsed >= interval or (previous and previous[2] != interval)
                     or (changed and elapsed >= policy.min_ms)):
-                self.store.enqueue("status", "signal", payload, now, interval)
+                self.store.enqueue("status", "signal", payload, now, max(100, interval))
                 result = "status"
         # Advance memory only after SQLite commits successfully.
         self.anomaly_until_ms = anomaly_until
@@ -167,6 +178,11 @@ class Collector:
             # outbox must not roll back the event or its focus policy.
             self.store.drain_history()
         return result
+
+    def observe_perception(self, row, *, now_ms=None):
+        now = self.clock() if now_ms is None else now_ms
+        self.store.record_local(encode_perception(row), now, kind="perception",
+                                delivery=("perception", "perception"), sensor_time_us=row["sensor_time"])
 
     def observe_batch(self, observations):
         """Commit already available normal samples together, without a wait timer.
@@ -244,6 +260,7 @@ class Collector:
                     result.update(pending_records=self.store.pending(),
                                   storage=self.store.storage_stats(),
                                   deferred_history_records=self.store.deferred_history(),
+                                  scheduled_records=self.store.scheduled(),
                                   operator_focus_until_ms=self._policy.focus_until_ms,
                                   anomaly_focus_until_ms=self.anomaly_until_ms,
                                   policy_version=self.policy.version)

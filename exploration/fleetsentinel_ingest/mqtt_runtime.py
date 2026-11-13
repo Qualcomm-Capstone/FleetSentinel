@@ -3,6 +3,7 @@ import logging
 import queue
 import random
 import ssl
+import socket
 import json
 import threading
 import time
@@ -15,6 +16,7 @@ from paho.mqtt.properties import Properties
 from .mqtt_contract import STREAMS, MAX_BYTES, canonical
 from .clip_mqtt import MAX_CONTROL_BYTES
 from .telemetry_store import CapacityError, StorageFullError
+from .transmission import TransmissionScheduler
 
 LOG = logging.getLogger(__name__)
 
@@ -58,6 +60,7 @@ class EdgeRuntime:
         self.collector, self.connection, self.samples = collector, connection, samples
         self.store = collector.store
         self.pump = EdgePump(self.store, connection.publish)
+        self.scheduler = TransmissionScheduler(collector)
         self.pending = deque()
         self.blocked = False
 
@@ -68,6 +71,7 @@ class EdgeRuntime:
             pass  # Report publishing may fail; the command receipt is durable.
         except StorageFullError as exc:
             LOG.warning("Command/ACK storage paused: %s; sender must retry", exc)
+        self._schedule(now_ms)
         self._send(monotonic_ms)
         admitted = 0
         while admitted < 128:
@@ -121,7 +125,14 @@ class EdgeRuntime:
                 self.store.drain_history()
         except StorageFullError as exc:
             LOG.warning("History maintenance paused: %s", exc)
+        self._schedule(now_ms)
         self._send(monotonic_ms)
+
+    def _schedule(self, now_ms):
+        try:
+            self.scheduler.tick(now_ms)
+        except StorageFullError as exc:
+            LOG.warning("Transmission scheduling paused: %s", exc)
 
     def _send(self, now_ms):
         try:
@@ -224,6 +235,13 @@ class Connection:
         self.client.reconnect_delay_set(min_delay=random.randint(1, 3), max_delay=60)
         self.client.on_connect = self._connected
         self.client.on_message = self._message
+        self.client.on_socket_open = self._socket_open
+
+    @staticmethod
+    def _socket_open(client, userdata, sock):
+        # Application ACKs and operator replies must not wait behind TCP's
+        # small-packet coalescing, including after reconnecting a TLS socket.
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
     def _connected(self, client, userdata, flags, reason, properties):
         if reason.is_failure:

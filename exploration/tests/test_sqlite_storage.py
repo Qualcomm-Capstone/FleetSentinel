@@ -5,10 +5,33 @@ import sys
 
 import pytest
 
+from tests.telemetry_fixtures import signal_payload
 from fleetsentinel_ingest.collection_policy import Collector
-from fleetsentinel_ingest.mqtt_contract import ack_for
+from fleetsentinel_ingest.mqtt_contract import Batch, Record, ack_for
 from fleetsentinel_ingest.telemetry_store import CapacityError, TelemetryStore
 from tests.test_mqtt_collection import sample
+from fleetsentinel_ingest.transmission import TransmissionScheduler
+
+
+@pytest.mark.parametrize("byte_limit", [512, 1024, 65536])
+def test_batch_keeps_largest_fitting_prefix_and_identical_retry_after_restart(tmp_path, byte_limit):
+    path = tmp_path / "edge.sqlite"
+    payloads = [signal_payload(bytes([i]) * (20 + i % 7 * 23)) for i in range(128)]
+    with TelemetryStore(path, "v1", max_batch_bytes=byte_limit) as store:
+        for payload in payloads:
+            store.enqueue("status", "signal", payload, 1000)
+        batch = store.batch("status")
+        original = batch.wire()
+        assert len(original) <= byte_limit
+        assert [r.payload for r in batch.records] == payloads[:len(batch.records)]
+        if len(batch.records) < len(payloads):
+            next_record = Record(len(batch.records), "signal", payloads[len(batch.records)], 1000)
+            larger = Batch.create("v1", store.boot_id, "status", (*batch.records, next_record))
+            assert len(larger.wire()) > byte_limit
+    with TelemetryStore(path, "v1", max_batch_bytes=byte_limit) as store:
+        assert store.batch("status").wire() == original
+        assert store.acknowledge(ack_for(batch))
+        assert store.pending() == len(payloads) - len(batch.records)
 
 
 def test_given_queued_samples_when_batched_then_one_full_sync_transaction(tmp_path):
@@ -25,7 +48,8 @@ def test_given_queued_samples_when_batched_then_one_full_sync_transaction(tmp_pa
         # A separate connection sees the entire batch before the call returns.
         with sqlite3.connect(path) as reader:
             assert reader.execute("SELECT COUNT(*) FROM ring").fetchone()[0] == 32
-        assert store.pending("status") == 1
+        assert store.scheduled() == 32
+        assert store.pending() == 0
 
 
 @pytest.mark.parametrize("failure", ["statement", "commit"])
@@ -52,20 +76,21 @@ def test_given_batch_failure_when_retried_then_database_and_policy_cursor_rollba
             collector.observe_batch(batch)
 
         assert collector.last == before
-        assert store.ring_count() == store.pending("status") == 1
+        assert store.ring_count() == store.scheduled() == 1
         assert not store.db.in_transaction
         store.db.execute("DROP TRIGGER fail")
         collector.observe_batch(batch)
-        assert store.ring_count() == store.pending("status") == 3
+        assert store.ring_count() == store.scheduled() == 3
+        TransmissionScheduler(collector).tick(31000)
         assert [r.seq for r in store.batch("status").records] == [0, 1, 2]
 
 
 def test_given_database_limit_when_full_then_rollback_and_preserve_unacked_batch(tmp_path):
     path = tmp_path / "edge.sqlite"
     with TelemetryStore(path, "v1", max_db_bytes=256 * 1024) as store:
-        store.enqueue("event", "signal", b"keep", 1000)
+        store.enqueue("event", "signal", signal_payload(b"keep"), 1000)
         original = store.batch("event")
-        store.record_local(b"history", 1000)
+        store.record_local(signal_payload(b"history"), 1000)
         store.defer_history(0, 1000)
 
         with pytest.raises(CapacityError, match="SQLite"):
@@ -166,4 +191,4 @@ os._exit(73)
 
     assert result.returncode == 73
     with TelemetryStore(path, "v1") as store:
-        assert store.ring_count() == store.pending("status") == (0 if crash_before_commit else 2)
+        assert store.ring_count() == store.scheduled() == (0 if crash_before_commit else 2)

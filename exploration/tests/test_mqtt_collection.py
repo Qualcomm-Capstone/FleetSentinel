@@ -5,10 +5,12 @@ import sys
 
 import pytest
 
+from tests.telemetry_fixtures import signal_payload
 from fleetsentinel_ingest.mqtt_contract import Batch, Record, ack_for
 from fleetsentinel_ingest.telemetry_store import TelemetryStore, CapacityError
 from fleetsentinel_ingest.collection_policy import Collector, Policy
 from fleetsentinel_ingest.mqtt_bridge import Bridge
+from fleetsentinel_ingest.transmission import TransmissionScheduler
 
 
 def sample(t=1000, channel="ego_pose", value=1.0):
@@ -18,7 +20,7 @@ def sample(t=1000, channel="ego_pose", value=1.0):
 
 
 def test_batch_rejects_tampering_and_topic_impersonation():
-    batch = Batch.create("vehicle-1", "boot", "status", [Record(0, "signal", b"abc", 1000)])
+    batch = Batch.create("vehicle-1", "boot", "status", [Record(0, "signal", signal_payload(b"abc"), 1000)])
     assert Batch.parse(batch.wire(), batch.topic()) == batch
     with pytest.raises(ValueError):
         Batch.parse(batch.wire(), "fleet/v1/vehicle-2/up/status")
@@ -31,7 +33,7 @@ def test_batch_rejects_tampering_and_topic_impersonation():
 def test_restart_keeps_batch_identity_and_only_matching_application_ack_deletes(tmp_path):
     path = tmp_path / "edge.sqlite"
     store = TelemetryStore(path, "vehicle-1")
-    store.enqueue("status", "signal", b"one", 1000)
+    store.enqueue("status", "signal", signal_payload(b"one"), 1000)
     batch = store.batch("status")
     store.close()
     store = TelemetryStore(path, "vehicle-1")
@@ -43,15 +45,15 @@ def test_restart_keeps_batch_identity_and_only_matching_application_ack_deletes(
     assert store.acknowledge(ack_for(batch))
     assert store.pending() == 0
     assert not store.acknowledge(ack_for(batch))
-    assert store.enqueue("status", "signal", b"two", 2000) == 1
+    assert store.enqueue("status", "signal", signal_payload(b"two"), 2000) == 1
     store.close()
 
 
 def test_history_cannot_block_event_ack_and_chunks_are_bounded(tmp_path):
     with TelemetryStore(tmp_path / "edge.sqlite", "vehicle-1", max_batch_bytes=1024) as store:
         for _ in range(20):
-            store.enqueue("history", "signal", b"x" * 100, 1000)
-        store.enqueue("event", "signal", b"urgent", 1000)
+            store.enqueue("history", "signal", signal_payload(b"x" * 100), 1000)
+        store.enqueue("event", "signal", signal_payload(b"urgent"), 1000)
         history = store.batch("history")
         event = store.batch("event")
         assert len(history.wire()) <= 1024
@@ -63,19 +65,19 @@ def test_history_cannot_block_event_ack_and_chunks_are_bounded(tmp_path):
 
 
 def test_outbox_pressure_does_not_silently_drop_unacked_records(tmp_path):
-    with TelemetryStore(tmp_path / "edge.sqlite", "vehicle-1", max_pending_bytes=6) as store:
-        store.enqueue("event", "signal", b"123456", 1000)
+    with TelemetryStore(tmp_path / "edge.sqlite", "vehicle-1", max_pending_bytes=len(signal_payload(b"123456"))) as store:
+        store.enqueue("event", "signal", signal_payload(b"123456"), 1000)
         with pytest.raises(CapacityError):
-            store.enqueue("event", "signal", b"7", 1001)
+            store.enqueue("event", "signal", signal_payload(b"7"), 1001)
         assert store.pending() == 1
         assert store.acknowledge(ack_for(store.batch("event")))
-        store.enqueue("event", "signal", b"abcdef", 1002)
+        store.enqueue("event", "signal", signal_payload(b"abcdef"), 1002)
         assert store.pending() == 1
 
 
 def test_policy_local_recording_change_threshold_and_max_interval(tmp_path):
     with TelemetryStore(tmp_path / "edge.sqlite", "vehicle-1") as store:
-        collector = Collector(store, Policy(normal_ms=1000, min_ms=200,
+        collector = Collector(store, Policy(delivery_mode="sampled", normal_ms=1000, min_ms=200,
                               thresholds={"speed_mps": 1}, channels=("ego_pose",)), clock=lambda: 1000)
         assert collector.observe(sample(1000), now_ms=1000) == "status"
         assert collector.observe(sample(1100, value=1.1), now_ms=1100) is None
@@ -90,7 +92,7 @@ def test_policy_command_is_durable_idempotent_versioned_and_expires(tmp_path):
     path = tmp_path / "edge.sqlite"
     command = dict(command_id="command-1", vehicle_id="vehicle-1", type="collection_policy",
                    version=2, expires_at_ms=5000,
-                   policy=dict(normal_ms=1000, min_ms=100, focus_ms=100,
+                   policy=dict(delivery_mode="sampled", normal_ms=1000, min_ms=100, focus_ms=100,
                                focus_until_ms=4000, channels=["ego_pose"]))
     with TelemetryStore(path, "vehicle-1") as store:
         collector = Collector(store, clock=lambda: 1000)
@@ -112,6 +114,9 @@ def test_retention_deletes_only_ring_not_upload_outbox(tmp_path):
         collector = Collector(store, clock=lambda: 1000)
         collector.observe(sample(1000), now_ms=1000)
         store.prune_ring(2001)
+        assert store.ring_count() == store.scheduled() == 1
+        TransmissionScheduler(collector).tick(11000)
+        store.prune_ring(11000)
         assert store.ring_count() == 0
         assert store.pending() == 1
 
@@ -161,6 +166,7 @@ def test_anomaly_survives_history_pressure_and_history_resumes_after_restart(tmp
         assert received == expected
         assert store.deferred_history() == store.pending() == 0
         assert store.drain_history() == 0
+        TransmissionScheduler(Collector(store)).tick(20000)
         store.prune_ring(20000)
         assert store.ring_count() == 0
 
@@ -168,7 +174,7 @@ def test_anomaly_survives_history_pressure_and_history_resumes_after_restart(tmp
 def test_history_promotion_and_cursor_rollback_together(tmp_path):
     path = tmp_path / "edge.sqlite"
     with TelemetryStore(path, "v1") as store:
-        store.record_local(b"history", 1000)
+        store.record_local(signal_payload(b"history"), 1000)
         store.defer_history(0, 1000)
         with pytest.raises(RuntimeError, match="crash"):
             with store.atomic():
@@ -186,6 +192,7 @@ def test_process_exit_after_event_commit_keeps_deferred_history(tmp_path):
     path = tmp_path / "edge.sqlite"
     program = """
 import os, sys
+from tests.telemetry_fixtures import signal_payload
 from fleetsentinel_ingest.telemetry_store import TelemetryStore
 from fleetsentinel_ingest.collection_policy import Collector
 store = TelemetryStore(sys.argv[1], 'v1')
@@ -199,6 +206,7 @@ collector.observe(row, now_ms=1100, anomaly=True)
     result = subprocess.run([sys.executable, "-c", program, str(path)], check=False)
     assert result.returncode == 73
     with TelemetryStore(path, "v1", retention_ms=1000) as store:
+        TransmissionScheduler(Collector(store)).tick(10000)
         store.prune_ring(10000)
         assert store.pending("event") == 1
         assert store.deferred_history() == 2
@@ -220,7 +228,7 @@ def test_bridge_ack_requires_every_kafka_write_and_scopes_stream_identity():
     kafka, replies = FakeKafka(), []
     bridge = Bridge(kafka, lambda topic, payload: replies.append((topic, json.loads(payload))))
     batch = Batch.create("vehicle-1", "boot", "history",
-                         [Record(0, "signal", b"a", 1000), Record(1, "signal", b"b", 1000)])
+                         [Record(0, "signal", signal_payload(b"a"), 1000), Record(1, "signal", signal_payload(b"b"), 1000)])
     bridge.receive(batch.topic(), batch.wire())
     kafka.writes[1][-1](None)
     assert replies == []
@@ -229,7 +237,7 @@ def test_bridge_ack_requires_every_kafka_write_and_scopes_stream_identity():
     assert dict(kafka.writes[0][3])["stream_id"] == b"history"
     assert dict(kafka.writes[0][3])["kind"] == b"RECORD_KIND_SIGNAL"
     history_boot = dict(kafka.writes[0][3])["boot_id"]
-    status = Batch.create("vehicle-1", "boot", "status", [Record(0, "signal", b"a", 1000)])
+    status = Batch.create("vehicle-1", "boot", "status", [Record(0, "signal", signal_payload(b"a"), 1000)])
     bridge.receive(status.topic(), status.wire())
     assert history_boot != dict(kafka.writes[-1][3])["boot_id"]
 
@@ -237,7 +245,7 @@ def test_bridge_ack_requires_every_kafka_write_and_scopes_stream_identity():
 def test_partial_failure_never_acknowledges_and_retry_is_safe():
     kafka, replies = FakeKafka(), []
     bridge = Bridge(kafka, lambda *args: replies.append(args))
-    batch = Batch.create("vehicle-1", "boot", "event", [Record(0, "signal", b"a", 1000)])
+    batch = Batch.create("vehicle-1", "boot", "event", [Record(0, "signal", signal_payload(b"a"), 1000)])
     bridge.receive(batch.topic(), batch.wire())
     kafka.writes[-1][-1](RuntimeError("Kafka unavailable"))
     assert replies == []
@@ -249,10 +257,10 @@ def test_partial_failure_never_acknowledges_and_retry_is_safe():
 def test_bridge_bounds_inflight_and_ignores_repeated_callback():
     kafka, replies = FakeKafka(), []
     bridge = Bridge(kafka, lambda *args: replies.append(args), max_inflight=1)
-    batch = Batch.create("v1", "boot", "status", [Record(0, "signal", b"a")])
+    batch = Batch.create("v1", "boot", "status", [Record(0, "signal", signal_payload(b"a"))])
     assert bridge.receive(batch.topic(), batch.wire())
     assert not bridge.receive(batch.topic(), batch.wire())
-    next_batch = Batch.create("v1", "boot", "status", [Record(1, "signal", b"b")])
+    next_batch = Batch.create("v1", "boot", "status", [Record(1, "signal", signal_payload(b"b"))])
     assert not bridge.receive(next_batch.topic(), next_batch.wire())
     assert len(kafka.writes) == 1
     kafka.writes[-1][-1](None)
@@ -265,11 +273,11 @@ def test_bridge_bounds_inflight_and_ignores_repeated_callback():
 
 
 def test_history_command_pins_selection_when_outbox_is_full_and_is_idempotent(tmp_path):
-    with TelemetryStore(tmp_path / "edge.sqlite", "v1", max_pending_bytes=100) as store:
+    with TelemetryStore(tmp_path / "edge.sqlite", "v1", max_pending_bytes=len(signal_payload(b"x" * 100))) as store:
         collector = Collector(store, clock=lambda: 1000)
         for _ in range(5):
             collector.observe(sample(channel="ms_imu"))
-        store.enqueue("event", "signal", b"x" * 100, 1000)
+        store.enqueue("event", "signal", signal_payload(b"x" * 100), 1000)
         command = dict(command_id="c1", vehicle_id="v1", type="history_request",
                        expires_at_ms=2000, start_ms=0, end_ms=1000)
         result = collector.command(command)
@@ -313,11 +321,11 @@ def test_operator_policy_update_cannot_cancel_active_anomaly_focus(tmp_path):
         result = c.command(dict(command_id="normal", vehicle_id="v1", type="collection_policy",
                                 version=1, expires_at_ms=10000, policy={"focus_until_ms": 0}))
         assert result["status"] == "applied"
-        assert c.policy.interval(2000) == 1000
+        assert c.policy.interval(2000) == 100
     with TelemetryStore(path, "v1") as store:
         c = Collector(store)
-        assert c.policy.interval(2000) == 1000
-        assert c.policy.interval(31000) == 10000
+        assert c.policy.interval(2000) == 100
+        assert c.policy.interval(31000) == 500
 
 
 @pytest.mark.parametrize("policy", [
@@ -351,8 +359,8 @@ def test_edge_pump_retry_and_puback_never_delete_outbox(tmp_path):
     with TelemetryStore(tmp_path / "edge.sqlite", "v1") as store:
         sent = []
         pump = EdgePump(store, lambda topic, payload: sent.append((topic, payload)), retry_ms=1000)
-        store.enqueue("status", "signal", b"a", 1000)
-        store.enqueue("event", "signal", b"b", 1000)
+        store.enqueue("status", "signal", signal_payload(b"a"), 1000)
+        store.enqueue("event", "signal", signal_payload(b"b"), 1000)
         pump.tick(1000)
         assert len(sent) == 2 and "/event" in sent[0][0]
         pump.tick(1500)
@@ -393,9 +401,9 @@ def test_dispatcher_rejects_invalid_policy_before_persisting(tmp_path):
 
 
 def test_rejected_anomaly_admission_does_not_start_an_episode(tmp_path):
-    with TelemetryStore(tmp_path / "edge.sqlite", "v1", max_pending_bytes=80) as store:
+    with TelemetryStore(tmp_path / "edge.sqlite", "v1", max_pending_bytes=len(signal_payload(b"x" * 80))) as store:
         c = Collector(store)
-        store.enqueue("status", "signal", b"x" * 80, 1000)
+        store.enqueue("status", "signal", signal_payload(b"x" * 80), 1000)
         with pytest.raises(CapacityError):
             c.observe(sample(1000), now_ms=1000, anomaly=True)
         assert c.anomaly_until_ms == 0
@@ -410,7 +418,7 @@ def test_rejected_anomaly_admission_does_not_start_an_episode(tmp_path):
 
 def test_focus_expiry_announces_slower_cadence_without_waiting_normal_interval(tmp_path):
     with TelemetryStore(tmp_path / "edge.sqlite", "v1") as store:
-        collector = Collector(store, Policy(normal_ms=10000, focus_ms=1000, focus_until_ms=2000), clock=lambda: 1000)
+        collector = Collector(store, Policy(delivery_mode="sampled", normal_ms=10000, focus_ms=1000, focus_until_ms=2000), clock=lambda: 1000)
         assert collector.observe(sample(), now_ms=1000) == "status"
         assert collector.observe(sample(2000), now_ms=2000) == "status"
         batch = store.batch("status")
@@ -428,12 +436,13 @@ def test_abrupt_process_exit_keeps_committed_batch_and_rolls_back_partial_transa
     path = tmp_path / "edge.sqlite"
     child = '''
 import os, sys
+from tests.telemetry_fixtures import signal_payload
 from fleetsentinel_ingest.telemetry_store import TelemetryStore
 s = TelemetryStore(sys.argv[1], "v1")
-s.enqueue("event", "signal", b"committed", 1000)
+s.enqueue("event", "signal", signal_payload(b"committed"), 1000)
 print(s.batch("event").batch_id, flush=True)
 with s.atomic():
-    s.enqueue("event", "signal", b"uncommitted", 1001)
+    s.enqueue("event", "signal", signal_payload(b"uncommitted"), 1001)
     os._exit(17)
 '''
     result = subprocess.run([sys.executable, "-c", child, str(path)], capture_output=True, text=True)
@@ -441,12 +450,12 @@ with s.atomic():
     with TelemetryStore(path, "v1") as store:
         assert store.pending() == 1
         assert store.batch("event").batch_id == result.stdout.strip()
-        assert store.enqueue("event", "signal", b"next", 1002) == 1
+        assert store.enqueue("event", "signal", signal_payload(b"next"), 1002) == 1
 
 
 def test_focus_only_accelerates_selected_channels_and_extra_channels_expire(tmp_path):
     with TelemetryStore(tmp_path / "edge.sqlite", "v1") as store:
-        policy = Policy(normal_ms=1000, min_ms=1000, focus_ms=100, focus_until_ms=2000,
+        policy = Policy(delivery_mode="sampled", normal_ms=1000, min_ms=1000, focus_ms=100, focus_until_ms=2000,
                         channels=("ego_pose",), focus_channels=("ms_imu",),
                         channel_intervals_ms={"ego_pose": 3000})
         collector = Collector(store, policy)

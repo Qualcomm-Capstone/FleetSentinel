@@ -33,6 +33,8 @@ class TelemetryStore:
             raise ValueError("invalid storage bounds")
         if type(max_db_bytes) is not int or max_db_bytes < 256 * 1024:
             raise ValueError("SQLite database limit must be at least 256 KiB")
+        self.max_db_bytes = max_db_bytes
+        self.max_export_context_bytes = min(max_ring_bytes // 2, max_db_bytes // 8)
         self.max_batch_bytes, self.max_pending_bytes = max_batch_bytes, max_pending_bytes
         self.retention_ms, self.max_ring_bytes = retention_ms, max_ring_bytes
         self.lock = threading.RLock()
@@ -61,6 +63,13 @@ class TelemetryStore:
                 id INTEGER PRIMARY KEY, created_ms INTEGER, payload BLOB NOT NULL);
             CREATE INDEX IF NOT EXISTS ring_time ON ring(created_ms);
             CREATE TABLE IF NOT EXISTS history_pending (ring_id INTEGER PRIMARY KEY);
+            CREATE TABLE IF NOT EXISTS delivery_pending (
+                ring_id INTEGER PRIMARY KEY, channel TEXT NOT NULL, kind TEXT NOT NULL,
+                ready INTEGER NOT NULL DEFAULT 0, interval_ms INTEGER NOT NULL DEFAULT 1000);
+            CREATE INDEX IF NOT EXISTS delivery_channel ON delivery_pending(ready,channel,ring_id);
+            CREATE TABLE IF NOT EXISTS raw_export_context_refs (
+                request_id TEXT NOT NULL, record_id INTEGER NOT NULL, PRIMARY KEY(request_id,record_id));
+            CREATE INDEX IF NOT EXISTS export_context_record ON raw_export_context_refs(record_id);
             CREATE TABLE IF NOT EXISTS receipts (id TEXT PRIMARY KEY, command BLOB, result BLOB);
             CREATE TABLE IF NOT EXISTS usage (name TEXT PRIMARY KEY, bytes INTEGER NOT NULL);
             INSERT OR IGNORE INTO usage SELECT 'outbox', COALESCE(SUM(length(payload)),0) FROM outbox;
@@ -74,6 +83,11 @@ class TelemetryStore:
             CREATE TRIGGER IF NOT EXISTS ring_delete AFTER DELETE ON ring BEGIN
                 UPDATE usage SET bytes=bytes-length(OLD.payload) WHERE name='ring'; END;
         """)
+        if "kind" not in {r[1] for r in self.db.execute("PRAGMA table_info(ring)")}:
+            self.db.execute("ALTER TABLE ring ADD COLUMN kind TEXT NOT NULL DEFAULT 'signal'")
+        if "sensor_time_us" not in {r[1] for r in self.db.execute("PRAGMA table_info(ring)")}:
+            self.db.execute("ALTER TABLE ring ADD COLUMN sensor_time_us INTEGER")
+        self.db.execute("CREATE INDEX IF NOT EXISTS ring_sensor_time ON ring(sensor_time_us)")
         with self.atomic():
             stored = self.get_meta("vehicle_id")
             if stored and stored != vehicle_id:
@@ -134,13 +148,24 @@ class TelemetryStore:
                 return Batch.parse(row[0], f"fleet/v1/{self.vehicle_id}/up/{stream}")
             rows = self.db.execute("SELECT seq,kind,payload,interval_ms FROM outbox WHERE stream=? ORDER BY seq LIMIT ?",
                                    (stream, MAX_RECORDS)).fetchall()
-            chosen, batch = [], None
-            for row in rows:
-                candidate = Batch.create(self.vehicle_id, self.boot_id, stream, chosen + [Record(*row)])
-                if len(candidate.wire()) > self.max_batch_bytes:
-                    break
-                chosen.append(Record(*row))
-                batch = candidate
+            records = [Record(*row) for row in rows]
+            batch = None
+            # Usually all 128 records fit. Encoding every growing prefix costs
+            # O(n²) and blocks sensor admission on the MQTT owner thread.
+            if records:
+                candidate = Batch.create(self.vehicle_id, self.boot_id, stream, records)
+                if len(candidate.wire()) <= self.max_batch_bytes:
+                    batch = candidate
+                else:
+                    # Encoded length increases with each additional record.
+                    low, high = 1, len(records) - 1
+                    while low <= high:
+                        middle = (low + high) // 2
+                        candidate = Batch.create(self.vehicle_id, self.boot_id, stream, records[:middle])
+                        if len(candidate.wire()) <= self.max_batch_bytes:
+                            batch, low = candidate, middle + 1
+                        else:
+                            high = middle - 1
             if batch:
                 self.db.execute("INSERT INTO batches VALUES (?,?)", (stream, batch.wire()))
             return batch
@@ -165,9 +190,13 @@ class TelemetryStore:
             return self.db.execute("SELECT COUNT(*) FROM outbox" + (" WHERE stream=?" if stream else ""),
                                    (stream,) if stream else ()).fetchone()[0]
 
-    def record_local(self, payload, now_ms):
+    def record_local(self, payload, now_ms, *, delivery=None, kind="signal", sensor_time_us=None):
         with self.atomic():
-            self.db.execute("INSERT INTO ring(created_ms,payload) VALUES (?,?)", (now_ms, payload))
+            cursor = self.db.execute("INSERT INTO ring(created_ms,payload,kind,sensor_time_us) VALUES (?,?,?,?)", (now_ms, payload, kind, sensor_time_us))
+            if delivery is not None:
+                channel, kind = delivery
+                self.db.execute("INSERT INTO delivery_pending(ring_id,channel,kind) VALUES (?,?,?)",
+                                (cursor.lastrowid, channel, kind))
             self.prune_ring(now_ms)
             size = self.db.execute("SELECT bytes FROM usage WHERE name='ring'").fetchone()[0]
             while size > self.max_ring_bytes:
@@ -176,16 +205,20 @@ class TelemetryStore:
                 # the same ring budget and are never duplicated in a second spool.
                 row = self.db.execute("SELECT id,length(payload) FROM ring "
                                       "WHERE id NOT IN (SELECT ring_id FROM history_pending) "
+                                      "AND id NOT IN (SELECT ring_id FROM delivery_pending) "
+                                      "AND id NOT IN (SELECT record_id FROM raw_export_context_refs) "
                                       "ORDER BY id LIMIT 1").fetchone()
                 if row is None:
-                    raise CapacityError("pinned history exceeds ring budget; restore the previous capacity")
+                    raise CapacityError("undelivered records exceed ring budget; restore the previous capacity")
                 self.db.execute("DELETE FROM ring WHERE id=?", (row[0],))
                 size -= row[1]
 
     def prune_ring(self, now_ms):
         with self.atomic():
             self.db.execute("DELETE FROM ring WHERE created_ms<? "
-                            "AND id NOT IN (SELECT ring_id FROM history_pending)",
+                            "AND id NOT IN (SELECT ring_id FROM history_pending) "
+                            "AND id NOT IN (SELECT ring_id FROM delivery_pending) "
+                            "AND id NOT IN (SELECT record_id FROM raw_export_context_refs)",
                             (now_ms - self.retention_ms,))
 
     def defer_history(self, start_ms, end_ms):
@@ -217,18 +250,22 @@ class TelemetryStore:
 
     def _drain_history(self, limit):
         with self.atomic():
-            rows = self.db.execute("SELECT r.id,r.payload,r.created_ms FROM ring r "
+            rows = self.db.execute("SELECT r.id,r.payload,r.created_ms,r.kind FROM ring r "
                                    "JOIN history_pending p ON p.ring_id=r.id ORDER BY r.id LIMIT ?",
                                    (limit,)).fetchall()
             moved = 0
-            for row_id, payload, timestamp in rows:
+            for row_id, payload, timestamp, kind in rows:
                 try:
-                    self.enqueue("history", "signal", payload, timestamp)
+                    self.enqueue("history", kind, payload, timestamp)
                 except CapacityError:
                     break
                 self.db.execute("DELETE FROM history_pending WHERE ring_id=?", (row_id,))
                 moved += 1
             return moved
+
+    def scheduled(self):
+        with self.lock:
+            return self.db.execute("SELECT COUNT(*) FROM delivery_pending").fetchone()[0]
 
     def ring_count(self):
         with self.lock:
