@@ -1,0 +1,54 @@
+"""Observed camera ranges; never infer camera availability from another sensor.
+
+A gap exceeding 250ms breaks coverage (raw nuScenes cameras run around 12Hz).
+This is a coverage tolerance, not a promise that every nominal frame exists.
+"""
+
+CAMERA_MAX_GAP_US = 250_000
+
+
+def scan_camera_ranges(stream, limit):
+    """Index an old immutable MCAP prefix without changing any source bytes."""
+    from mcap.records import Channel, Message
+    from mcap.stream_reader import StreamReader
+    channels, ranges = {}, {}
+    records = iter(StreamReader(stream, record_size_limit=256 * 1024 ** 2).records)
+    while stream.tell() < limit:
+        try:
+            record = next(records)
+        except StopIteration:
+            break
+        if stream.tell() > limit:
+            raise ValueError("camera index prefix ends inside a record")
+        if isinstance(record, Channel):
+            channels[record.id] = record.topic
+        elif isinstance(record, Message):
+            topic = channels[record.channel_id]
+            if topic.startswith("/camera/"):
+                add_camera_sample(ranges.setdefault(topic, []), record.log_time // 1000)
+    return ranges
+
+
+def add_camera_sample(ranges, timestamp):
+    if ranges and timestamp - (ranges[-1][1] - 1) <= CAMERA_MAX_GAP_US:
+        ranges[-1][1] = timestamp + 1
+    else:
+        ranges.append([timestamp, timestamp + 1])
+
+
+def video_ranges(snapshots, camera, start, end):
+    result, previous = [], None
+    for snapshot in snapshots:
+        intervals = snapshot.get("camera_ranges", {}).get("/camera/" + camera, [])
+        for index, (lo, hi) in enumerate(intervals):
+            if (index == 0 and previous is not None and result
+                    and snapshot.get("previous_file_id") is not None
+                    and snapshot.get("previous_file_id") == previous.get("file_id")
+                    and snapshot.get("scene_id") == previous.get("scene_id")
+                    and previous.get("camera_ranges", {}).get("/camera/" + camera)
+                    and 0 <= lo - (result[-1][1] - 1) <= CAMERA_MAX_GAP_US):
+                result[-1][1] = hi
+            else:
+                result.append([lo, hi])
+        previous = snapshot
+    return [[max(start, lo), min(end, hi)] for lo, hi in result if lo < end and hi > start]

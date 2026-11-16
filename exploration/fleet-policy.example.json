@@ -1,0 +1,7 @@
+{
+  "delivery_mode": "batch",
+  "channels": ["ego_pose", "pose", "vehicle_monitor"],
+  "focus_channels": ["ms_imu", "steeranglefeedback"],
+  "history_ms": 30000,
+  "anomaly_focus_ms": 30000
+}

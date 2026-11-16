@@ -17,10 +17,50 @@ STORAGE_GROUP ?= fleetsentinel-storage
 .DEFAULT_GOAL := help
 .PHONY: mqtt-test mqtt-integration-test
 mqtt-test: ## MQTT 수집 정책·보존·명령·저장 확인 단위 테스트
-	cd exploration && PYTHONPATH=. .venv/bin/python -m pytest -q tests/test_mqtt_binary.py tests/test_mqtt_collection.py tests/test_mqtt_edge_runtime.py tests/test_transmission.py tests/test_sqlite_storage.py tests/test_clip_mqtt.py tests/test_clip_commands.py tests/test_clip_upload.py tests/test_clip_crash_boundaries.py tests/test_clip_runtime.py tests/test_clip_https.py tests/test_raw_lifecycle.py
+	cd exploration && PYTHONPATH=. .venv/bin/python -m pytest -q tests/test_mqtt_binary.py tests/test_mqtt_collection.py tests/test_mqtt_edge_runtime.py tests/test_fleet_replay.py tests/test_nuscenes_stream.py tests/test_transmission.py tests/test_sqlite_storage.py tests/test_clip_mqtt.py tests/test_clip_commands.py tests/test_clip_upload.py tests/test_clip_crash_boundaries.py tests/test_clip_runtime.py tests/test_clip_https.py tests/test_raw_lifecycle.py
 
 mqtt-integration-test: ## 격리된 MQTT/Kafka 컨테이너로 mTLS·ACL·재전송·저장 확인 검증
-	cd exploration && RUN_MQTT_INTEGRATION=1 PYTHONPATH=. .venv/bin/python -m pytest -q tests/test_mqtt_integration.py tests/test_clip_mqtt_integration.py
+	cd exploration && RUN_MQTT_INTEGRATION=1 PYTHONPATH=. .venv/bin/python -m pytest -q tests/test_mqtt_integration.py tests/test_fleet_replay_integration.py tests/test_clip_mqtt_integration.py
+
+NUSCENES_ARGS ?= --scene scene-0535 --state-dir data/nuscenes-edge
+.PHONY: nuscenes-record nuscenes-replay nuscenes-pipeline-test
+nuscenes-record: ## nuScenes 개별 센서 이벤트 → 차량 영속 저장 (클라우드 미연결)
+	PYTHONPATH=exploration exploration/.venv/bin/python exploration/scripts/replay_nuscenes.py --offline $(NUSCENES_ARGS)
+
+nuscenes-replay: ## nuScenes 개별 이벤트 → 영속화 → 정책별 MQTT/HTTPS 전송 (인증서 인자 필요)
+	PYTHONPATH=exploration exploration/.venv/bin/python exploration/scripts/replay_nuscenes.py $(NUSCENES_ARGS)
+
+FLEET_ARGS ?=
+WEBOTS_ARGS ?=
+WEBOTS_STATE ?= data/webots-edge
+NODE ?= node
+.PHONY: webots-demo webots-ingest webots-test webots-live-test webots-native-test
+webots-demo: ## Webots 6카메라·32채널 LiDAR·5Radar 생성 (기본 시뮬레이션 시간, MQTT 없음)
+	PYTHONPATH=exploration exploration/.venv/bin/python exploration/scripts/webots_ingest.py --state-dir $(WEBOTS_STATE) --profile nuscenes --record-only $(WEBOTS_ARGS)
+
+webots-ingest: ## Webots 센서를 기존 mTLS MQTT 경로로 전송 (--pki 필요)
+	PYTHONPATH=exploration exploration/.venv/bin/python exploration/scripts/webots_ingest.py --state-dir $(WEBOTS_STATE) --profile nuscenes $(WEBOTS_ARGS)
+
+webots-test: ## Webots 센서 인코딩·좌표·시나리오 단위 검증
+	PYTHONPATH=exploration exploration/.venv/bin/python -m pytest -q exploration/tests/test_webots_source.py exploration/tests/test_webots_export.py
+
+WEBOTS_EXPORT_ARGS ?= --state-dir data/webots-edge --out data/webots-nuscenes
+.PHONY: webots-export webots-export-live-test
+webots-export: ## Webots MCAP → nuScenes devkit 카메라/LiDAR 부분집합 (없는 값 합성 안 함)
+	PYTHONPATH=exploration exploration/.venv/bin/python exploration/scripts/export_webots_nuscenes.py $(WEBOTS_EXPORT_ARGS)
+
+# Webots is the supported local simulator.
+.PHONY: simulator-demo simulator-ingest simulator-test simulator-viewer simulator-live
+simulator-demo: webots-demo ## 기본 Webots nuScenes 센서 구성으로 실제 데이터 생성
+simulator-ingest: webots-ingest ## 기본 Webots 신호를 MQTT로 수집
+simulator-test: webots-test ## Webots 단위 검증 및 실제 12센서/MCAP 검증
+simulator-viewer: ## 완료한 Webots MCAP를 브라우저 재생용으로 준비
+	PYTHONPATH=exploration exploration/.venv/bin/python exploration/scripts/prepare_webots_viewer.py --state-dir $(WEBOTS_STATE)
+fleet-plan: ## nuScenes 다중 차량 장면·시점 배정 확인 (연결/DB 생성 없음)
+	PYTHONPATH=exploration exploration/.venv/bin/python exploration/scripts/replay_fleet.py --policy exploration/fleet-policy.example.json $(FLEET_ARGS) --dry-run
+
+fleet-replay: ## 기존 MQTT 브로커/bridge로 소규모 차량 재생 (차량별 인증서 필요)
+	PYTHONPATH=exploration exploration/.venv/bin/python exploration/scripts/replay_fleet.py --policy exploration/fleet-policy.example.json --pki ./mqtt-pki $(FLEET_ARGS)
 
 .PHONY: help up down restart ps logs topics smoke clean pull config ha-demo \
         certs gateway gateway-test ship ship-impersonate verify-kafka \

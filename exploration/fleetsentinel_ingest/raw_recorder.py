@@ -20,6 +20,7 @@ from mcap.stream_reader import StreamReader
 from mcap.writer import CompressionType, IndexType, Writer
 
 from .raw_store import sync_directory
+from .raw_coverage import add_camera_sample
 from .telemetry_store import CapacityError
 
 MAGIC = b"\x89MCAP0\r\n"
@@ -41,26 +42,36 @@ def _writer(stream, metadata):
         "scene_id": metadata.get("scene_id") or "",
         "calibration": json.dumps(metadata.get("calibration", {}), sort_keys=True),
     })
+    if metadata.get("export_request"):
+        writer.add_metadata("fleetsentinel.export", {"manifest": json.dumps({
+            key: metadata[key] for key in ("export_request", "export_mode", "requested_range", "context", "available_raw_ranges")
+        }, sort_keys=True)})
     return writer
 
 
 class RawRecorder:
     def __init__(self, store, *, clock_us=None, rotation_us=10_000_000,
-                 rotation_bytes=256 * 1024 ** 2, scene_id=None, calibration=None):
+                 rotation_bytes=256 * 1024 ** 2, scene_id=None, calibration=None, upload_all=False):
         if rotation_us <= 0 or rotation_bytes <= TAIL_BYTES:
             raise ValueError("invalid raw rotation bounds")
         self.store = store
         self.clock_us = clock_us or store.clock_us
-        self.rotation_us, self.rotation_bytes = rotation_us, rotation_bytes
+        self.rotation_us, self.rotation_bytes = rotation_us, min(rotation_bytes, store.recording_file_limit)
         self.scene_id, self.calibration = scene_id, dict(calibration or {})
+        self.upload_all = upload_all
         self._fp = self._writer = self._file_id = None
         self._channels = {}
+        self._channel_bytes = {}
+        self._camera_ranges = {}
         self._last = None
         self._count = 0
+        self.durable_messages = 0
 
     def _metadata(self):
-        return {"scene_id": self.scene_id, "calibration": self.calibration,
-                "sensor_channels": sorted(self._channels), "sample_count": self._count}
+        return {"scene_id": self.scene_id, "calibration": self.calibration, "upload_all": self.upload_all,
+                "sensor_channels": sorted(self._channels), "sample_count": self._count,
+                "channel_message_bytes": dict(self._channel_bytes), "camera_ranges": self._camera_ranges,
+                "reservation_bytes": self.rotation_bytes}
 
     def _channel_size(self, topic, encoding, schema, metadata):
         if topic in self._channels:
@@ -75,6 +86,12 @@ class RawRecorder:
 
     def append(self, timestamp_us, topic, data, *, message_encoding="application/octet-stream",
                schema=None, channel_metadata=None):
+        with self.store.write_lock:
+            return self._append(timestamp_us, topic, data, message_encoding=message_encoding,
+                                schema=schema, channel_metadata=channel_metadata)
+
+    def _append(self, timestamp_us, topic, data, *, message_encoding="application/octet-stream",
+                schema=None, channel_metadata=None):
         if type(timestamp_us) is not int or timestamp_us < 0:
             raise ValueError("timestamp must be nonnegative integer microseconds")
         if self._last is not None and timestamp_us < self._last:
@@ -90,7 +107,7 @@ class RawRecorder:
             self.close()
             channel_bytes = self._channel_size(topic, message_encoding, schema, channel_metadata)
         if self._fp is None:
-            self._count, self._channels = 0, {}
+            self._count, self._channels, self._channel_bytes, self._camera_ranges = 0, {}, {}, {}
             probe = io.BytesIO()
             _writer(probe, self._metadata())
             header_bytes = probe.tell()
@@ -115,8 +132,17 @@ class RawRecorder:
         self._fp.flush()
         os.fsync(self._fp.fileno())
         self._last, self._count = timestamp_us, self._count + 1
+        self._channel_bytes[topic] = self._channel_bytes.get(topic, 0) + message_bytes
+        if topic.startswith("/camera/"):
+            add_camera_sample(self._camera_ranges.setdefault(topic, []), timestamp_us)
+        self.durable_messages += 1
+        self.refresh_coverage()
+
+    def refresh_coverage(self):
+        if self._fp is None:
+            return
         # Reserve the exact footer bytes so closing cannot exceed total capacity.
-        self.store.update_open(self._file_id, timestamp_us + 1,
+        self.store.update_open(self._file_id, self._last + 1,
                                self._fp.tell() + TAIL_BYTES, self._metadata())
 
     def tick(self, timestamp_us):
@@ -132,14 +158,28 @@ class RawRecorder:
         self._fp.close()
         self.store.seal_file(self._file_id, self._start, self._last + 1, self._metadata())
         self._fp = self._writer = self._file_id = None
-        self._channels, self._count = {}, 0
+        self._channels, self._count, self._channel_bytes, self._camera_ranges = {}, 0, {}, {}
+
+    def abandon(self):
+        """Release a failed writer without sealing or publishing its partial file.
+
+        The manifest keeps the last fsynced prefix for recovery. This method is
+        for failed derived exports; it does not delete their protected inputs.
+        """
+        with self.store.write_lock:
+            stream = self._fp
+            self._fp = self._writer = self._file_id = None
+            self._channels, self._count, self._channel_bytes, self._camera_ranges = {}, 0, {}, {}
+            if stream is not None:
+                stream.close()
 
 
 def recover_file(store, file_id, metadata):
     """Recover only complete records, in place, with no full-file buffering."""
     partial, final = store._path(file_id, ".partial"), store._path(file_id)
     path = partial if partial.exists() else final
-    channels, count, first, last, valid_end = {}, 0, None, None, 0
+    channels, channel_bytes, count, first, last, valid_end = {}, {}, 0, None, None, 0
+    camera_ranges = {}
     if path.exists():
         with path.open("rb") as stream:
             try:
@@ -149,7 +189,11 @@ def recover_file(store, file_id, metadata):
                     if isinstance(record, Channel):
                         channels[record.id] = record.topic
                     elif isinstance(record, Message):
+                        topic = channels[record.channel_id]
+                        channel_bytes[topic] = channel_bytes.get(topic, 0) + 31 + len(record.data)
                         timestamp = record.log_time // 1000
+                        if topic.startswith("/camera/"):
+                            add_camera_sample(camera_ranges.setdefault(topic, []), timestamp)
                         first = timestamp if first is None else min(first, timestamp)
                         last = timestamp if last is None else max(last, timestamp)
                         count += 1
@@ -169,7 +213,7 @@ def recover_file(store, file_id, metadata):
         stream.write(MAGIC)
         stream.flush()
         os.fsync(stream.fileno())
-    metadata.update(sensor_channels=sorted(set(channels.values())), sample_count=count)
+    metadata.update(sensor_channels=sorted(set(channels.values())), sample_count=count, channel_message_bytes=channel_bytes, camera_ranges=camera_ranges)
     store.seal_file(file_id, first, last + 1, metadata)
 
 

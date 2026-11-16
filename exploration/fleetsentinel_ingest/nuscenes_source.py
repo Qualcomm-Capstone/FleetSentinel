@@ -12,6 +12,7 @@ CAN bus 확장은 별도 다운로드다(mini 기본 포함 아님 — R-V3-3). 
 from __future__ import annotations
 
 import bisect
+import math
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterator, List, Optional, Sequence
 
@@ -28,7 +29,7 @@ CAN_IMU = "ms_imu"
 
 @dataclass(frozen=True, slots=True)
 class SignalRecord:
-    """① 신호 계층 1건 — schemas/vehicle-signal.avsc 대응."""
+    """① 신호 계층 1건 — Protobuf VehicleSignal 대응."""
 
     event_id: str
     vehicle_id: str
@@ -55,7 +56,7 @@ class SignalRecord:
 
 @dataclass(frozen=True, slots=True)
 class PerceptionRecord:
-    """② 객체 메타데이터 1건 — schemas/perception-object.avsc 대응."""
+    """② 객체 메타데이터 1건 — Protobuf PerceptionObject 대응."""
 
     event_id: str
     scene_id: str
@@ -137,62 +138,61 @@ NATIVE_CAN_CHANNELS = (
 )
 
 
-def extract_native_signals(
-    nusc: Any,
-    scene: Dict[str, Any],
-    vehicle_id: str,
-    can_api: Any = None,
-    ego_channel: str = "LIDAR_TOP",
-) -> List[ChannelSignal]:
-    """장면의 신호를 **채널 네이티브 주기 그대로** 뽑는다(무손실).
+def _pose_latlon(ego, location):
+    # Exported synthetic datasets retain measured GPS explicitly. A Webots map
+    # origin must never be treated as one of nuScenes' real city map origins.
+    if ego.get("source") == "webots":
+        lat, lon = ego.get("lat"), ego.get("lon")
+        if lat is None or lon is None:
+            return None, None
+        if not (math.isfinite(lat) and math.isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180):
+            raise ValueError("invalid recorded Webots GPS")
+        return lat, lon
+    return enu_to_wgs84(ego["translation"][0], ego["translation"][1], location)
 
-    CAN이 없으면 `ego_pose`만 나온다. 결과는 `sensor_time` 오름차순이다.
+
+def iter_native_signals(nusc, scene, vehicle_id, can_api=None, ego_channel="LIDAR_TOP"):
+    """Merge native channel records lazily; never assemble a scene-sized event list.
+
+    The devkit reads CAN JSON tables, but downstream conversion and admission are
+    per event. Raw sensor files are handled independently by the scene player.
     """
-    scene_id = scene["token"]
+    from heapq import merge
     location = nusc.get("log", scene["log_token"])["location"]
-    out: List[ChannelSignal] = []
 
+    def can_records(channel):
+        if int(scene["name"][-4:]) in getattr(can_api, "can_blacklist", ()):
+            return
+        try:
+            messages = can_api.get_messages(scene["name"], channel)
+        except (FileNotFoundError, KeyError):
+            return
+        for msg in sorted(messages, key=lambda msg: msg["utime"]):
+            yield ChannelSignal(str(ULID()), vehicle_id, scene["token"], channel,
+                                int(msg["utime"]), {k: v for k, v in msg.items() if k != "utime"})
+
+    def poses():
+        for sd in _iter_sample_data(nusc, scene, ego_channel):
+            ego = nusc.get("ego_pose", sd["ego_pose_token"])
+            lat, lon = _pose_latlon(ego, location)
+            yield ChannelSignal(str(ULID()), vehicle_id, scene["token"], "ego_pose",
+                                int(ego["timestamp"]), {
+                "translation": [float(v) for v in ego["translation"]],
+                "rotation": [float(v) for v in ego["rotation"]],
+                "lat": lat, "lon": lon, "location": location,
+                **({"source": "webots", "coordinate_reference": "wgs84"}
+                   if ego.get("source") == "webots" else {}),
+            })
+
+    sources = [poses()]
     if can_api is not None:
-        for channel in NATIVE_CAN_CHANNELS:
-            try:
-                messages = can_api.get_messages(scene["name"], channel)
-            except Exception:
-                continue  # 장면별 CAN 결손(공식 blacklist) — 무시하고 진행
-            for msg in messages:
-                values = {k: v for k, v in msg.items() if k != "utime"}
-                out.append(
-                    ChannelSignal(
-                        event_id=str(ULID()),
-                        vehicle_id=vehicle_id,
-                        scene_id=scene_id,
-                        channel=channel,
-                        sensor_time=int(msg["utime"]),
-                        values=values,
-                    )
-                )
+        sources.extend(can_records(channel) for channel in NATIVE_CAN_CHANNELS)
+    yield from merge(*sources, key=lambda r: r.sensor_time)
 
-    for sd in _iter_sample_data(nusc, scene, ego_channel):
-        ego = nusc.get("ego_pose", sd["ego_pose_token"])
-        lat, lon = enu_to_wgs84(ego["translation"][0], ego["translation"][1], location)
-        out.append(
-            ChannelSignal(
-                event_id=str(ULID()),
-                vehicle_id=vehicle_id,
-                scene_id=scene_id,
-                channel="ego_pose",
-                sensor_time=int(ego["timestamp"]),
-                values={
-                    "translation": [float(v) for v in ego["translation"]],
-                    "rotation": [float(v) for v in ego["rotation"]],
-                    "lat": lat,
-                    "lon": lon,
-                    "location": location,
-                },
-            )
-        )
 
-    out.sort(key=lambda r: r.sensor_time)
-    return out
+def extract_native_signals(nusc, scene, vehicle_id, can_api=None, ego_channel="LIDAR_TOP"):
+    """Offline compatibility helper; streaming players use iter_native_signals."""
+    return list(iter_native_signals(nusc, scene, vehicle_id, can_api, ego_channel))
 
 
 class _NearestSeries:
@@ -266,7 +266,7 @@ def extract_scene(
         utime = ego["timestamp"]
         times.append(utime)
 
-        lat, lon = enu_to_wgs84(ego["translation"][0], ego["translation"][1], location)
+        lat, lon = _pose_latlon(ego, location)
         pose = pose_series.at(utime)
         steer = steer_series.at(utime)
         imu = imu_series.at(utime)
