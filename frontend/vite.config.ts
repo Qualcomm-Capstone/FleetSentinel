@@ -12,15 +12,20 @@ import { mockStreamPlugin } from "./server/mockStream";
 // **프론트 코드는 어느 쪽인지 모른다.** 경로(/api/...)와 응답 형태가 같아서
 // 여기 프록시만 바꾸면 된다 — 그게 API 를 목업 계약에 맞춘 이유다.
 const apiTarget = process.env.VITE_API;
+const liveTarget = process.env.VITE_LIVE_API || "http://127.0.0.1:8095";
 
 export default defineConfig({
+  // Configuration comes from explicit process settings; do not load .env files.
+  envDir: false,
   // Keep the viewer's import.meta.url relative to its WASM asset in development.
   optimizeDeps: { exclude: ["@rerun-io/web-viewer"] },
   plugins: [react(), ...(apiTarget ? [] : [mockStreamPlugin()])],
   server: {
     port: 5173,
-    proxy: apiTarget
-      ? {
+    proxy: {
+      "/api/live": { target: liveTarget, changeOrigin: true },
+      "/api/fleet": { target: liveTarget, changeOrigin: true },
+      ...(apiTarget ? {
           "/api": {
             target: apiTarget,
             changeOrigin: true,
@@ -32,8 +37,8 @@ export default defineConfig({
               });
             },
           },
-        }
-      : undefined,
+        } : {}),
+    },
   },
   build: {
     target: "es2022",

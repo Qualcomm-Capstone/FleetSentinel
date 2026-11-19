@@ -28,8 +28,10 @@ import { assertLatLon, bearingDeg, type LatLon } from "./geo";
 const SERIES_CAPACITY = 900;
 const EVENT_CAPACITY = 300;
 
-/** 급제동 임계. |accel| > 3.0 m/s^2 (0.3g 관례를 보수적으로 반올림) — docs/data-design.md */
-const HARSH_ACCEL_MPS2 = 3.0;
+const BRAKING_ENTRY_MPS2 = -3;
+const BRAKING_CLEAR_MPS2 = -2;
+
+type AlertFamily = "odd" | "stop" | "sensor" | "stale";
 
 export type FleetEventKind =
   | "harsh_brake"
@@ -86,7 +88,9 @@ export interface VehicleState {
   /** 이 차량이 지금까지 받은 레코드 수 — 처리량 표시용 */
   recordCount: number;
   /** Flink의 전이 이벤트로 열고 닫는 현재 경보 상태. */
-  activeAlerts: Set<"odd" | "stop" | "sensor" | "stale">;
+  activeAlerts: Set<AlertFamily>;
+  alertTransitions: Partial<Record<AlertFamily, number>>;
+  braking: boolean;
   series: {
     speed: RingBuffer;
     steering: RingBuffer;
@@ -140,6 +144,18 @@ export interface AlertEvent {
   message: string;
 }
 
+const ALERT_TRANSITIONS: Record<AlertEvent["type"], [AlertFamily, boolean, FleetEventKind]> = {
+  ODD_EXITED: ["odd", true, "odd_exit"],
+  ODD_SUSTAINED: ["odd", true, "odd_sustained"],
+  ODD_RETURNED: ["odd", false, "odd_return"],
+  UNPLANNED_STOP: ["stop", true, "unplanned_stop"],
+  STOP_CLEARED: ["stop", false, "stop_cleared"],
+  SENSOR_FAULT: ["sensor", true, "sensor_fault"],
+  SENSOR_RECOVERED: ["sensor", false, "sensor_recovered"],
+  TELEMETRY_STALE: ["stale", true, "telemetry_stale"],
+  TELEMETRY_RECOVERED: ["stale", false, "telemetry_recovered"],
+};
+
 const TRAIL_MAX = 400;
 
 export class TelemetryStore {
@@ -181,6 +197,8 @@ export class TelemetryStore {
         lastT: 0,
         recordCount: 0,
         activeAlerts: new Set(),
+        alertTransitions: {},
+        braking: false,
         series: {
           speed: new RingBuffer(SERIES_CAPACITY),
           steering: new RingBuffer(SERIES_CAPACITY),
@@ -228,6 +246,19 @@ export class TelemetryStore {
           if (v.trail.length > TRAIL_MAX) v.trail.shift();
           break;
         }
+        case "fleet_status": {
+          const speed = val["speed_mps"];
+          const steering = val["steering_rad"];
+          if (typeof speed === "number" && Number.isFinite(speed)) {
+            v.speedMps = speed;
+            v.series.speed.push(r.t, speed);
+          }
+          if (typeof steering === "number" && Number.isFinite(steering)) {
+            v.steeringRad = steering;
+            v.series.steering.push(r.t, steering);
+          }
+          break;
+        }
         case "vehicle_monitor": {
           const speed = val["vehicle_speed"];
           if (typeof speed === "number") {
@@ -251,9 +282,11 @@ export class TelemetryStore {
         }
         case "pose": {
           const accel = val["accel"];
-          if (Array.isArray(accel) && typeof accel[0] === "number") {
-            const ax = accel[0] as number;
-            if (Math.abs(ax) > HARSH_ACCEL_MPS2) {
+          if (Array.isArray(accel) && typeof accel[0] === "number" && Number.isFinite(accel[0])) {
+            const ax = accel[0];
+            const wasBraking = v.braking;
+            v.braking = wasBraking ? ax < BRAKING_CLEAR_MPS2 : ax <= BRAKING_ENTRY_MPS2;
+            if (!wasBraking && v.braking) {
               this.pushEvent({
                 id: `${batch.vehicle_id}-${r.t}-${r.e}`,
                 t: r.t,
@@ -296,35 +329,15 @@ export class TelemetryStore {
   ingestAlert(alert: AlertEvent): void {
     if (this.eventIds.has(alert.eventId)) return;
     const vehicle = this.ensureVehicle(alert.vehicleId);
-    let kind: FleetEventKind;
-    const detail = alert.message;
-
-    switch (alert.type) {
-      case "ODD_EXITED":
-        vehicle.activeAlerts.add("odd");
-        kind = "odd_exit";
-        break;
-      case "ODD_SUSTAINED":
-        vehicle.activeAlerts.add("odd");
-        kind = "odd_sustained";
-        break;
-      case "ODD_RETURNED":
-        vehicle.activeAlerts.delete("odd");
-        kind = "odd_return";
-        break;
-      case "UNPLANNED_STOP":
-        vehicle.activeAlerts.add("stop"); kind = "unplanned_stop"; break;
-      case "STOP_CLEARED":
-        vehicle.activeAlerts.delete("stop"); kind = "stop_cleared"; break;
-      case "SENSOR_FAULT":
-        vehicle.activeAlerts.add("sensor"); kind = "sensor_fault"; break;
-      case "SENSOR_RECOVERED":
-        vehicle.activeAlerts.delete("sensor"); kind = "sensor_recovered"; break;
-      case "TELEMETRY_STALE":
-        vehicle.activeAlerts.add("stale"); kind = "telemetry_stale"; break;
-      case "TELEMETRY_RECOVERED":
-        vehicle.activeAlerts.delete("stale"); kind = "telemetry_recovered"; break;
-      default: return;
+    const transition = ALERT_TRANSITIONS[alert.type];
+    if (!transition) return;
+    const [family, open, kind] = transition;
+    const last = vehicle.alertTransitions[family];
+    // Late alerts belong in the event feed without reviving a resolved state.
+    if (!last || alert.eventTimeMs > last || (alert.eventTimeMs === last && !open)) {
+      vehicle.alertTransitions[family] = alert.eventTimeMs;
+      if (open) vehicle.activeAlerts.add(family);
+      else vehicle.activeAlerts.delete(family);
     }
 
     this.pushEvent({
@@ -332,7 +345,7 @@ export class TelemetryStore {
       t: alert.detectedAtMs,
       vehicleId: alert.vehicleId,
       kind,
-      detail,
+      detail: alert.message,
     });
     this.scheduleNotify();
   }
@@ -341,6 +354,7 @@ export class TelemetryStore {
     // 재생이 한 바퀴 돌았다. 궤적을 비우지 않으면 지도에 선이 순간이동한다.
     for (const v of this.vehicles.values()) {
       v.trail.length = 0;
+      v.braking = false;
       v.series.speed.clear();
       v.series.steering.clear();
       v.series.yawRate.clear();
@@ -357,9 +371,6 @@ export class TelemetryStore {
 
   private pushEvent(e: FleetEvent): void {
     if (this.eventIds.has(e.id)) return;
-    // 같은 사건이 연속 프레임에서 반복 발화하는 것을 막는다.
-    const last = this.events[0];
-    if (last && last.vehicleId === e.vehicleId && last.kind === e.kind && e.t - last.t < 500) return;
     this.eventIds.add(e.id);
     this.events.unshift(e);
     if (this.events.length > EVENT_CAPACITY) {

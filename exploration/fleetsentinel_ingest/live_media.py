@@ -1,0 +1,319 @@
+"""On-demand WebRTC publishers consuming bounded latest-frame mailboxes.
+
+Only the derived preview is resized/encoded. The durable source bytes are never
+modified. A CRC-protected capture-time strip travels inside the encoded picture;
+the UI crops it and reads it from the displayed frame. This keeps save anchors
+correct across relay RTP timestamp rewriting, reconnects and frame drops.
+"""
+from __future__ import annotations
+
+import asyncio
+import binascii
+from fractions import Fraction
+import io
+import json
+import logging
+import threading
+import time
+from urllib.parse import urljoin, urlsplit
+
+LOG = logging.getLogger(__name__)
+MARKER_HEIGHT = 16
+MARKER_CELL = 6
+
+
+def stamp_preview(image, capture_us, *, low_bandwidth=False, captured_wall_us=None):
+    from PIL import Image, ImageDraw
+    image = image.convert("RGB")
+    image.thumbnail((640, 360) if low_bandwidth else (960, 540))
+    # Keep metadata legible even when the source image is very small.
+    width = max(640, image.width)
+    frame = Image.new("RGB", (width, image.height + MARKER_HEIGHT))
+    frame.paste(image, ((width - image.width) // 2, MARKER_HEIGHT))
+    body = b"FS" + int(capture_us).to_bytes(8, "big")
+    cell = MARKER_CELL
+    if captured_wall_us is not None:
+        body = b"FT" + int(capture_us).to_bytes(8, "big") + int(captured_wall_us).to_bytes(8, "big")
+        cell = 4
+    packet = body + binascii.crc_hqx(body, 0xffff).to_bytes(2, "big")
+    draw = ImageDraw.Draw(frame)
+    for bit in range(len(packet) * 8):
+        value = (packet[bit // 8] >> (7 - bit % 8)) & 1
+        draw.rectangle((bit * cell, 0, (bit + 1) * cell - 1, MARKER_HEIGHT - 1),
+                       fill=(255, 255, 255) if value else (0, 0, 0))
+    return frame
+
+
+def read_stamp(image):
+    """Reference decoder also used by receiver integration tests."""
+    timing = read_timing(image)
+    return None if timing is None else timing[0]
+
+
+def read_timing(image):
+    rgb = image.convert("RGB")
+    for cell, size, prefix in ((4, 20, b"FT"), (6, 12, b"FS")):
+        if image.width < size * 8 * cell or image.height < MARKER_HEIGHT:
+            continue
+        data = bytearray(size)
+        for bit in range(size * 8):
+            pixel = rgb.getpixel((bit * cell + cell // 2, MARKER_HEIGHT // 2))
+            data[bit // 8] |= int(sum(pixel) > 384) << (7 - bit % 8)
+        if data[:2] == prefix and binascii.crc_hqx(data[:-2], 0xffff) == int.from_bytes(data[-2:], "big"):
+            return (int.from_bytes(data[2:10], "big"),
+                    int.from_bytes(data[10:18], "big") if prefix == b"FT" else None)
+    return None
+
+
+class LatestFrames:
+    def __init__(self, clock=time.monotonic):
+        self.lock = threading.Lock()
+        self.frames = {}
+        self.offered_at = {}
+        self.clock = clock
+        self.ended = False
+
+    def offer(self, camera, capture_us, payload):
+        with self.lock:
+            self.frames[camera] = (capture_us, payload)
+            self.offered_at[camera] = self.clock()
+
+    def latest(self, camera, after):
+        with self.lock:
+            frame = self.frames.get(camera)
+            return frame if frame and frame[0] > after else None
+
+
+    def is_stale(self, camera, capture_us):
+        with self.lock:
+            frame = self.frames.get(camera)
+            return (frame is None or frame[0] != capture_us
+                    or self.clock() - self.offered_at[camera] > 1)
+
+
+class LiveEdge:
+    def __init__(self, store, media_url, *, transport=None, ice_servers=(), source_clock="wall", encoder_backend="software"):
+        parsed = urlsplit(media_url)
+        if parsed.scheme not in ("https", "http") or not parsed.hostname or parsed.username:
+            raise ValueError("invalid configured media endpoint")
+        if parsed.scheme == "http" and parsed.hostname not in ("localhost", "127.0.0.1", "::1"):
+            raise ValueError("non-loopback live signaling requires HTTPS")
+        if source_clock not in ("wall", "simulation"):
+            raise ValueError("unknown live source clock")
+        self.encoder_backend = encoder_backend
+        self.source_clock = source_clock
+        self.store, self.media_url, self.transport = store, media_url.rstrip("/"), transport
+        self.ice_servers = tuple(ice_servers)
+        self.mailbox = LatestFrames()
+        self.stop_event = threading.Event()
+        self.thread = None
+        self.health_lock = threading.Lock()
+        self.health = {}
+        # Owned by the media event loop. Same-camera viewers share one entry.
+        self.publishers = {}
+        self.rate_proposals = {}
+
+    def _share_rates(self):
+        if not self.publishers:
+            return
+        common = min(2_000_000, 6_000_000 // len(self.publishers), *self.rate_proposals.values())
+        for encoder in self.publishers.values():
+            encoder.max_bitrate = min(2_000_000, 6_000_000 // len(self.publishers))
+            encoder.target_bitrate = common
+
+    def offer(self, camera, capture_us, payload):
+        self.mailbox.offer(camera, capture_us, payload)
+
+    def end_source(self):
+        self.mailbox.ended = True
+        with self.store.atomic():
+            self.store.set_meta("live_source_ended", "1")
+
+    def status(self):
+        with self.health_lock:
+            return dict(source_ended=self.mailbox.ended, source_clock=self.source_clock,
+                        cameras={k: dict(v) for k, v in self.health.items()})
+
+    def _status(self, camera, **fields):
+        with self.health_lock:
+            self.health.setdefault(camera, {}).update(fields)
+
+    def frame_is_stale(self, camera, capture_us):
+        # Simulator timestamps preserve the MCAP timeline and save anchors.
+        # Freshness there means a newly rendered frame, not epoch-wall proximity.
+        if self.source_clock == "simulation":
+            return self.mailbox.is_stale(camera, capture_us)
+        return time.time_ns() // 1000 - capture_us > 1_000_000
+
+    async def _publish(self, camera, stream, publish_token):
+        import aiohttp
+        import av
+        from PIL import Image
+        from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSessionDescription, RTCRtpSender, VideoStreamTrack
+
+        owner = self
+        from .live_codec import install_encoder
+        from .live_rate import UplinkRate
+        encoder = None
+
+        class CameraTrack(VideoStreamTrack):
+            def __init__(self):
+                super().__init__()
+                self.last = -1
+
+            async def recv(self):
+                while not owner.stop_event.is_set():
+                    sample = owner.mailbox.latest(camera, self.last)
+                    if sample:
+                        capture_us, payload = sample
+                        if encoder is not None and encoder.target_bitrate < 400_000 and capture_us - self.last < 166_666:
+                            await asyncio.sleep(.005)
+                            continue
+                        self.last = capture_us
+                        # An overloaded acquisition path must not drain stale preview
+                        # frames as if they were current; durable recording is separate.
+                        if owner.frame_is_stale(camera, capture_us):
+                            owner._status(camera, state="STALE_SOURCE")
+                            continue
+                        def decode():
+                            from .raw_camera import RawCameraFrame
+                            raw = isinstance(payload, RawCameraFrame)
+                            with payload.image() if raw else Image.open(io.BytesIO(payload)) as image:
+                                preview = stamp_preview(image, capture_us,
+                                    low_bandwidth=encoder is not None and encoder.target_bitrate < 800_000,
+                                    captured_wall_us=payload.captured_wall_us if raw else None)
+                                frame = av.VideoFrame.from_image(preview)
+                            # Live RTP follows vehicle wall time even when simulation runs
+                            # slower than 1x. The embedded simulation time is only a save anchor.
+                            frame.pts = (payload.captured_wall_us if raw else capture_us) * 90 // 1000
+                            frame.time_base = Fraction(1, 90_000)
+                            return frame
+                        frame = await asyncio.to_thread(decode)
+                        owner._status(camera, state="STREAMING", capture_us=capture_us)
+                        return frame
+                    await asyncio.sleep(.005)
+                from aiortc.mediastreams import MediaStreamError
+                raise MediaStreamError
+
+        pc = RTCPeerConnection(RTCConfiguration(iceServers=[RTCIceServer(**s) for s in self.ice_servers]))
+        track = CameraTrack()
+        sender = pc.addTrack(track)
+        # Six distinct requested cameras share a conservative 6 Mbps ceiling.
+        # Same-camera viewers never increase the number of encoders.
+        desired = json.loads(self.store.get_meta("live_desired") or "{}")
+        encoder = install_encoder(sender, min(2_000_000, 6_000_000 // max(1, len(desired.get("channels", [])))), backend=self.encoder_backend)
+        initial_rate = min((e.target_bitrate for e in self.publishers.values()), default=encoder.target_bitrate)
+        self.publishers[camera] = encoder
+        self.rate_proposals[camera] = initial_rate
+        self._share_rates()
+        codecs = [c for c in RTCRtpSender.getCapabilities("video").codecs if c.mimeType == "video/H264"]
+        pc.getTransceivers()[0].setCodecPreferences(codecs)
+        resource = None
+        self._status(camera, state="CONNECTING", stream=stream)
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as http:
+                await pc.setLocalDescription(await pc.createOffer())
+                endpoint = self.media_url + "/" + stream + "/whip"
+                async with http.post(endpoint, data=pc.localDescription.sdp,
+                                     headers={"Content-Type": "application/sdp",
+                                              "Authorization": "Bearer " + publish_token}) as response:
+                    if response.status != 201:
+                        raise ConnectionError(f"WHIP HTTP {response.status}")
+                    resource = urljoin(endpoint, response.headers["Location"])
+                    # Never follow a relay-provided location to another origin.
+                    if urlsplit(resource).netloc != urlsplit(endpoint).netloc:
+                        raise ValueError("WHIP resource changed origin")
+                    await pc.setRemoteDescription(RTCSessionDescription(await response.text(), "answer"))
+                next_stats = 0
+                previous_packets = previous_nacks = 0
+                rate = UplinkRate(time.monotonic())
+                while not self.stop_event.is_set() and pc.connectionState not in ("failed", "closed"):
+                    desired = json.loads(self.store.get_meta("live_desired") or "{}")
+                    encoder.max_bitrate = min(2_000_000, 6_000_000 // max(1, len(desired.get("channels", []))))
+                    encoder.target_bitrate = encoder.target_bitrate
+                    if time.monotonic() >= next_stats:
+                        stats = await sender.getStats()
+                        feedback = {}
+                        for item in stats.values():
+                            if item.type == "remote-inbound-rtp":
+                                feedback.update(report=item.timestamp, loss=item.fractionLost / 256, rtt=item.roundTripTime)
+                                self._status(camera, rtcp_fraction_lost=item.fractionLost / 256,
+                                             rtcp_rtt_ms=None if item.roundTripTime is None else item.roundTripTime * 1000)
+                            elif item.type == "outbound-rtp":
+                                self._status(camera, outbound_bytes=item.bytesSent)
+                                feedback["nack_loss"] = min(1, (encoder.recovery.nacked - previous_nacks)
+                                                            / max(1, item.packetsSent - previous_packets))
+                                previous_packets, previous_nacks = item.packetsSent, encoder.recovery.nacked
+                        self.rate_proposals[camera] = rate.update(time.monotonic(), self.rate_proposals[camera], encoder.max_bitrate, **feedback)
+                        self._share_rates()
+                        self._status(camera, encoder_bitrate_bps=encoder.target_bitrate, rate_reason=rate.reason,
+                                     encode_calls=encoder.encode_calls, encode_seconds=encoder.encode_seconds,
+                                     retransmitted_packets=encoder.recovery.sent,
+                                     skipped_retransmissions=encoder.recovery.skipped,
+                                     nacked_packets=encoder.recovery.nacked)
+                        next_stats = time.monotonic() + 1
+                    await asyncio.sleep(.1)
+        finally:
+            self.publishers.pop(camera, None)
+            self.rate_proposals.pop(camera, None)
+            self._share_rates()
+            track.stop()
+            await pc.close()
+            if resource:
+                try:
+                    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=2)) as http:
+                        async with http.delete(resource):
+                            pass
+                except Exception:
+                    pass  # ICE/lease expiry is the second cleanup boundary.
+
+    async def _run(self):
+        tasks = {}
+        retries = {}
+        try:
+            while not self.stop_event.is_set():
+                desired = json.loads(self.store.get_meta("live_desired") or "{}")
+                active = desired.get("channels", []) if desired.get("expires_at_ms", 0) > time.time_ns() // 1_000_000 else []
+                if self.mailbox.ended:
+                    active = []
+                wanted = {c["camera"]: (c["stream"], c["publish_token"]) for c in active}
+                if self.transport is not None:
+                    self.transport.set_live_priority(bool(wanted))
+                for camera, (target, task) in list(tasks.items()):
+                    if wanted.get(camera) != target or task.done():
+                        task.cancel()
+                        result = await asyncio.gather(task, return_exceptions=True)
+                        if task.done() and result and isinstance(result[0], Exception):
+                            LOG.warning("Live publisher %s reconnecting (%s)", camera, type(result[0]).__name__)
+                            retries[camera] = time.monotonic() + .5
+                        self._status(camera, state="SOURCE_ENDED" if self.mailbox.ended else "STOPPED")
+                        del tasks[camera]
+                for camera, target in wanted.items():
+                    if camera not in tasks and time.monotonic() >= retries.get(camera, 0):
+                        tasks[camera] = (target, asyncio.create_task(self._publish(camera, *target)))
+                await asyncio.sleep(.05)
+        finally:
+            for _, task in tasks.values():
+                task.cancel()
+            await asyncio.gather(*(t for _, t in tasks.values()), return_exceptions=True)
+            if self.transport is not None:
+                self.transport.set_live_priority(False)
+
+    def start(self):
+        if self.thread:
+            raise RuntimeError("live worker already started")
+        # Load codec/crypto modules when the service starts, not on an operator's
+        # first click. No camera is decoded, encoded or transmitted here.
+        import aiortc  # noqa: F401
+        import av  # noqa: F401
+        with self.store.atomic():
+            self.store.set_meta("live_source_ended", "0")
+        self.thread = threading.Thread(target=lambda: asyncio.run(self._run()), name="live-media", daemon=True)
+        self.thread.start()
+
+    def close(self):
+        self.stop_event.set()
+        if self.thread:
+            self.thread.join(timeout=12)
+            if self.thread.is_alive():
+                raise RuntimeError("live worker did not stop")

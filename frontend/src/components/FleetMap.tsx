@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import maplibregl, { type Map as MlMap, type GeoJSONSource } from "maplibre-gl";
-import { telemetryStore } from "../lib/telemetryStore";
+import { telemetryStore, type TelemetryStore } from "../lib/telemetryStore";
 import { boxFootprint } from "../lib/geo";
 
 /**
@@ -21,6 +21,9 @@ import { boxFootprint } from "../lib/geo";
  * 마운트 이후 한 번도 다시 그리지 않는다.
  */
 interface Props {
+  store?: TelemetryStore;
+  visibleIds?: string[];
+  fitKey?: number;
   selectedId: string | null;
   onSelect: (id: string) => void;
   /** 선택 차량을 화면 중앙에 유지한다. 끄면 자유 탐색. */
@@ -53,7 +56,7 @@ function classColor(cat: string): string {
 
 const EMPTY: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
 
-export function FleetMap({ selectedId, onSelect, follow, showObjects }: Props) {
+export function FleetMap({ selectedId, onSelect, follow, showObjects, store = telemetryStore, visibleIds, fitKey = 0 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MlMap | null>(null);
   const rafRef = useRef<number>(0);
@@ -61,6 +64,13 @@ export function FleetMap({ selectedId, onSelect, follow, showObjects }: Props) {
   const followRef = useRef(follow);
   const showObjectsRef = useRef(showObjects);
   const didFitRef = useRef(false);
+  const visibleRef = useRef(visibleIds);
+  const onSelectRef = useRef(onSelect);
+  const focusPending = useRef<string | null>(null);
+  visibleRef.current = visibleIds;
+  onSelectRef.current = onSelect;
+  useEffect(() => { didFitRef.current = false; }, [fitKey, visibleIds?.join("|")]);
+  useEffect(() => { if (follow) focusPending.current = selectedId; }, [selectedId, follow]);
   selectedRef.current = selectedId;
   followRef.current = follow;
   showObjectsRef.current = showObjects;
@@ -287,7 +297,7 @@ export function FleetMap({ selectedId, onSelect, follow, showObjects }: Props) {
 
       map.on("click", "vehicles", (e) => {
         const id = e.features?.[0]?.properties?.["vehicleId"];
-        if (typeof id === "string") onSelect(id);
+        if (typeof id === "string") onSelectRef.current(id);
       });
       map.on("mouseenter", "vehicles", () => (map.getCanvas().style.cursor = "pointer"));
       map.on("mouseleave", "vehicles", () => (map.getCanvas().style.cursor = ""));
@@ -299,7 +309,7 @@ export function FleetMap({ selectedId, onSelect, follow, showObjects }: Props) {
       const m = mapRef.current;
       if (!m || !m.isStyleLoaded()) return;
 
-      const vehicles = telemetryStore.listVehicles();
+      const vehicles = store.listVehicles().filter(v => !visibleRef.current || visibleRef.current.includes(v.vehicleId));
       const sel = selectedRef.current;
 
       const points: GeoJSON.Feature[] = [];
@@ -388,10 +398,18 @@ export function FleetMap({ selectedId, onSelect, follow, showObjects }: Props) {
             pt.x > width * (1 - margin) ||
             pt.y < height * margin ||
             pt.y > height * (1 - margin);
-          if (outside) m.easeTo({ center: target, duration: 700 });
+          if (outside && !m.isMoving()) m.easeTo({ center: target, duration: 700 });
         }
       }
 
+      if (focusPending.current && m.isStyleLoaded()) {
+        const target = vehicles.find(v => v.vehicleId === focusPending.current);
+        if (target?.pos) {
+          m.flyTo({ center: [target.pos[1], target.pos[0]], zoom: 15, duration: 800 });
+          focusPending.current = null;
+          didFitRef.current = true;
+        }
+      }
       // 첫 위치가 들어오면 한 번만 전체 차량이 보이도록 맞춘다.
       if (!didFitRef.current && points.length > 0) {
         didFitRef.current = true;
@@ -402,7 +420,10 @@ export function FleetMap({ selectedId, onSelect, follow, showObjects }: Props) {
     };
     rafRef.current = requestAnimationFrame(tick);
 
+    const resize = new ResizeObserver(() => map.resize());
+    resize.observe(containerRef.current);
     return () => {
+      resize.disconnect();
       cancelAnimationFrame(rafRef.current);
       map.remove();
       mapRef.current = null;

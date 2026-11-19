@@ -60,3 +60,20 @@ function alert(eventId: string, type: AlertEvent["type"]): AlertEvent {
     message: "test alert",
   };
 }
+
+it("늦게 도착한 경보를 피드에 남기면서 최근의 복귀 상태를 유지한다", () => {
+  const store = new TelemetryStore();
+  store.ingestAlert({ ...alert("return", "ODD_RETURNED"), eventTimeMs: 2_000 });
+  store.ingestAlert(alert("delayed-exit", "ODD_EXITED"));
+  expect(store.getVehicle("AV-0001")?.activeAlerts.has("odd")).toBe(false);
+  expect(store.listEvents()).toHaveLength(2);
+});
+
+it("가속을 급제동으로 세지 않고 연속한 감속을 한 사건으로 표시한다", () => {
+  const store = new TelemetryStore();
+  const records = [4, -3, -4, -2, -5].map((accel, index) => ({
+    e: String(index), c: "pose", t: 1000 + index * 100, v: { accel: [accel, 0, 0] },
+  }));
+  store.ingestSignals({ vehicle_id: "AV-0001", t: 1000, n: records.length, records });
+  expect(store.listEvents().map(e => e.t)).toEqual([1400, 1100]);
+});

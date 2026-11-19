@@ -9,6 +9,7 @@ import { PipelineHealth } from "./components/PipelineHealth";
 import { KpiStrip } from "./components/KpiStrip";
 import { ClipSearch } from "./components/ClipSearch";
 import { SensorViewer } from "./components/SensorViewer";
+import { LiveCamera } from "./components/LiveCamera";
 
 interface VehicleMeta {
   vehicle_id: string;
@@ -21,7 +22,7 @@ export default function App() {
   const [status, setStatus] = useState<StreamStatus>("connecting");
   const [alertStatus, setAlertStatus] = useState<StreamStatus>("connecting");
   const [selected, setSelected] = useState<string | null>(null);
-  const [view, setView] = useState<"map" | "sensor">("map");
+  const [view, setView] = useState<"map" | "sensor" | "live">("map");
   const [reloadKey, setReloadKey] = useState(0);
   const [follow, setFollow] = useState(true);
   const [showObjects, setShowObjects] = useState(true);
@@ -87,8 +88,7 @@ export default function App() {
         <div className="brand">
           <span className="logo" />
           <div>
-            <h1>FleetSentinel Console</h1>
-            <p>자율주행 fleet 관제 · 실측 nuScenes 재생</p>
+            <h1>차량 관제</h1>
           </div>
         </div>
         <KpiStrip />
@@ -96,9 +96,10 @@ export default function App() {
         <div className="top-meta">
           {selectedMeta && (
             <span className="scene">
-              {selectedMeta.scene_name} · {selectedMeta.location}
+              {selectedMeta.vehicle_id} · {selectedMeta.location}
             </span>
           )}
+          <a className="badge" href="/operations.html">운행 통계</a>
           <span className={`badge s-${status}`}>telemetry {status}</span>
           <span className={`badge s-${alertStatus}`}>alerts {alertStatus}</span>
         </div>
@@ -112,6 +113,7 @@ export default function App() {
 
         <section className="col center">
           <div className="view-tabs">
+            <button className={view === "live" ? "vt on" : "vt"} onClick={() => setView("live")}>차량 라이브</button>
             <button className={view === "map" ? "vt on" : "vt"} onClick={() => setView("map")}>
               fleet 지도
             </button>
@@ -146,6 +148,7 @@ export default function App() {
           </div>
 
           <div className="stage">
+            {view === "live" && selected && <LiveCamera key={selected} vehicle={selected} />}
             {/* 지도는 언마운트하지 않는다 — 다시 만들면 타일을 새로 받고 궤적이 끊긴다.
                 탭 전환은 표시 여부만 바꾼다. */}
             <div className="stage-layer" style={{ visibility: view === "map" ? "visible" : "hidden" }}>

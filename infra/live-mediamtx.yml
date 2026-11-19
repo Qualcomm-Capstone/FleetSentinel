@@ -1,0 +1,21 @@
+logLevel: warn
+api: yes
+apiAddress: :9997
+authMethod: http
+authHTTPAddress: http://host.docker.internal:8095/internal/live/media-auth
+authHTTPExclude:
+  - action: api
+webrtc: yes
+webrtcAddress: :8889
+webrtcLocalUDPAddress: :8189
+webrtcLocalTCPAddress: :8189
+webrtcAdditionalHosts: [127.0.0.1]
+webrtcAllowOrigins: [http://localhost:5173, http://127.0.0.1:5173]
+rtsp: no
+rtmp: no
+hls: no
+srt: no
+paths:
+  all_others:
+    source: publisher
+    overridePublisher: no

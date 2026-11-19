@@ -1,0 +1,15 @@
+# Local validation only. Existing fleet services and volumes are not modified.
+# COMPOSE_DISABLE_ENV_FILE=1 docker compose --env-file /dev/null -p fleet-live -f infra/live-media-compose.yml up -d
+services:
+  media:
+    image: bluenviron/mediamtx:1.15.4@sha256:4ad800aa1df715211f44a7a5fabc67a308f01c128c5ce4ebf72c34d172812639
+    ports:
+      - "127.0.0.1:8889:8889"
+      - "127.0.0.1:8189:8189/udp"
+      - "127.0.0.1:8189:8189/tcp"
+      - "127.0.0.1:9997:9997"
+    volumes:
+      - ./live-mediamtx.yml:/mediamtx.yml:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    mem_limit: 256m

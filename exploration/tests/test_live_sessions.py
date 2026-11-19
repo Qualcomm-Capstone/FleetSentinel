@@ -1,0 +1,106 @@
+import pytest
+
+from fleetsentinel_ingest.live_sessions import LiveSessions, SessionError, validate_live_command
+
+
+@pytest.fixture
+def sessions(tmp_path):
+    clock = [1_000_000]
+    service = LiveSessions(tmp_path / "live.sqlite", clock_ms=lambda: clock[0])
+    yield service, clock
+    service.close()
+
+
+def test_two_viewers_share_publisher_but_switch_and_stop_independently(sessions):
+    service, _ = sessions
+    a = service.start("car-1")
+    b = service.start("car-1")
+    assert a["stream"] == b["stream"]
+    assert service.desired("car-1")[0]["viewers"] == 2
+    switched = service.change(a["id"], camera="CAM_BACK")
+    assert switched["stream"] != b["stream"]
+    assert len(service.desired("car-1")) == 2
+    service.stop(a["id"])
+    assert service.desired("car-1") == [dict(camera="CAM_FRONT", stream=b["stream"], viewers=1)]
+    assert service.get(b["id"])["ended"] is None
+
+
+def test_presence_does_not_extend_ten_minute_budget(sessions):
+    service, clock = sessions
+    view = service.start("car-1")
+    service.change(view["id"], frame_received=True)
+    for _ in range(59):
+        clock[0] += 10_000
+        service.change(view["id"])
+    clock[0] += 10_000
+    assert service.get(view["id"])["ended"] == "EXPIRED"
+    assert not service.desired("car-1")
+    with pytest.raises(SessionError):
+        service.change(view["id"], renew=True)
+
+
+def test_renew_one_viewer_does_not_extend_another(sessions):
+    service, clock = sessions
+    a, b = service.start("car-1"), service.start("car-1")
+    service.change(a["id"], frame_received=True)
+    service.change(b["id"], frame_received=True)
+    for _ in range(59):
+        clock[0] += 10_000
+        service.change(a["id"])
+        service.change(b["id"])
+    service.change(a["id"], renew=True)
+    clock[0] += 10_000
+    assert service.get(a["id"])["ended"] is None
+    assert service.get(b["id"])["ended"] == "EXPIRED"
+    assert service.desired("car-1")[0]["viewers"] == 1
+
+
+def test_browser_crash_and_new_viewer_cannot_reuse_old_publish_capability(sessions):
+    service, clock = sessions
+    first = service.start("car-1")
+    clock[0] += 20_000
+    assert service.get(first["id"])["ended"] == "DISCONNECTED"
+    assert service.start("car-1")["stream"] != first["stream"]
+
+
+def test_versions_survive_restart_and_commands_are_vehicle_scoped(tmp_path):
+    path = tmp_path / "live.sqlite"
+    with_service = LiveSessions(path)
+    with_service.start("car-1")
+    first = with_service.command("car-1")
+    with_service.close()
+    service = LiveSessions(path)
+    second = service.command("car-1")
+    assert second["version"] > first["version"]
+    validate_live_command(second)
+    second["vehicle_id"] = "car-2"
+    with pytest.raises(ValueError, match="identity"):
+        validate_live_command(second)
+    service.close()
+
+
+def test_pending_connection_expires_in_thirty_seconds_despite_heartbeats(sessions):
+    service, clock = sessions
+    view = service.start("car-1")
+    for _ in range(5):
+        clock[0] += 5_000
+        service.change(view["id"])
+    clock[0] += 5_000
+    assert service.get(view["id"])["ended"] == "START_TIMEOUT"
+    assert not service.desired("car-1")
+    with pytest.raises(SessionError):
+        service.change(view["id"], frame_received=True)
+    fresh = service.start("car-1")
+    assert fresh["id"] != view["id"] and fresh["stream"] != view["stream"]
+
+
+def test_receiving_picture_ends_start_deadline_and_switch_starts_new_deadline(sessions):
+    service, clock = sessions
+    view = service.start("car-1")
+    service.change(view["id"], frame_received=True)
+    for _ in range(6):
+        clock[0] += 10_000
+        assert service.change(view["id"])["ended"] is None
+    switched = service.change(view["id"], camera="CAM_BACK")
+    assert switched["first_frame_ms"] is None
+    assert switched["connect_until_ms"] == clock[0] + 30_000

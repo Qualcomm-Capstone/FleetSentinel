@@ -16,16 +16,25 @@ class CommandStore:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=FULL")
         self.db.execute("CREATE TABLE IF NOT EXISTS commands (id TEXT PRIMARY KEY, vehicle TEXT, expires INTEGER, desired BLOB, reported BLOB)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS command_owners (command_id TEXT PRIMARY KEY, owner TEXT NOT NULL)")
 
-    def submit(self, command, now_ms):
+    def submit(self, command, now_ms, *, owner=None):
         identity(command["command_id"])
         identity(command["vehicle_id"])
-        if command["type"] not in ("collection_policy", "history_request", "diagnostic", "clip_request", "clip_status"):
+        if command["type"] not in ("collection_policy", "history_request", "diagnostic", "clip_request", "clip_status", "live_sync", "raw_export_request", "raw_export_status", "raw_export_retry"):
             raise ValueError("unsupported operator command")
         if type(command["expires_at_ms"]) is not int or not now_ms < command["expires_at_ms"] <= now_ms + 300000:
             raise ValueError("command must expire within five minutes")
         if command["type"] == "collection_policy":
             Policy.from_command(command)
+        elif command["type"] == "live_sync":
+            from .live_sessions import validate_live_command
+            validate_live_command(command)
+        elif command["type"] == "raw_export_request":
+            from .raw_exports import validate_export
+            validate_export(command)
+        elif command["type"] in ("raw_export_status", "raw_export_retry"):
+            identity(command["request_id"])
         elif command["type"] in ("clip_request", "clip_status"):
             validate_clip_command(command)
         wire = canonical(command)
@@ -35,6 +44,11 @@ class CommandStore:
             row = self.db.execute("SELECT desired FROM commands WHERE id=?", (command["command_id"],)).fetchone()
             if row and row[0] != wire:
                 raise ValueError("command id already used")
+            if owner is not None:
+                existing = self.db.execute("SELECT owner FROM command_owners WHERE command_id=?", (command["command_id"],)).fetchone()
+                if row and (not existing or existing[0] != owner):
+                    raise ValueError("command owner differs")
+                self.db.execute("INSERT OR IGNORE INTO command_owners VALUES (?,?)", (command["command_id"], owner))
             self.db.execute("INSERT OR IGNORE INTO commands VALUES (?,?,?,?,NULL)",
                             (command["command_id"], command["vehicle_id"], command["expires_at_ms"], wire))
 

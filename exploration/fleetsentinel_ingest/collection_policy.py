@@ -97,9 +97,10 @@ class Policy:
 class Collector:
     MAX_OBSERVATION_BATCH = 32
 
-    def __init__(self, store, policy=None, clock=None, *, raw_store=None, clip_uploader=None):
+    def __init__(self, store, policy=None, clock=None, *, raw_store=None, clip_uploader=None, live_edge=None):
         self.store = store
         self.raw_store, self.clip_uploader = raw_store, clip_uploader
+        self.live_edge = live_edge
         if raw_store is not None:
             with store.atomic():
                 store.db.execute("CREATE TABLE IF NOT EXISTS raw_anomaly_episodes "
@@ -233,6 +234,16 @@ class Collector:
                     updated = Policy.from_command(command)
                     self.store.set_meta("policy", json.dumps(asdict(updated)))
                     result["version"] = version
+                elif command["type"] == "live_sync":
+                    from .live_sessions import validate_live_command
+                    if self.live_edge is None:
+                        raise ValueError("live media is disabled")
+                    validate_live_command(command)
+                    previous = json.loads(self.store.get_meta("live_desired") or "{}")
+                    if command["version"] <= previous.get("version", 0):
+                        raise ValueError("stale live version")
+                    self.store.set_meta("live_desired", json.dumps(command, sort_keys=True))
+                    result["live"] = self.live_edge.status()
                 elif command["type"] == "history_request":
                     start, end = command["start_ms"], command["end_ms"]
                     if type(start) is not int or type(end) is not int or not now - self.store.retention_ms <= start <= end <= now:
@@ -264,6 +275,8 @@ class Collector:
                                   operator_focus_until_ms=self._policy.focus_until_ms,
                                   anomaly_focus_until_ms=self.anomaly_until_ms,
                                   policy_version=self.policy.version)
+                    if self.live_edge is not None:
+                        result["live"] = self.live_edge.status()
                     if self.raw_store is not None:
                         result["raw"] = self.raw_store.diagnostics()
                         result["raw_replay_state"] = self.store.get_meta("raw_replay_state")
