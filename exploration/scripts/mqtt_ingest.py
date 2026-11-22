@@ -2,7 +2,7 @@
 """Opt-in MQTT path: edge JSONL signal adapter, ingestion bridge, operator dispatcher.
 
 Run from exploration with PYTHONPATH=. .venv/bin/python scripts/mqtt_ingest.py --help.
-Input is vehicle-signal.avsc JSON (timestamps in microseconds), optionally wrapped as
+Input is vehicle-signal JSON (timestamps in microseconds), optionally wrapped as
 {"signal": <row>, "anomaly": true}. No raw image or lidar payload belongs here.
 """
 import argparse
@@ -46,6 +46,7 @@ def main():
                         help="read-only source MCAP to replay at wall-clock speed; repeat for multiple files")
     parser.add_argument("--object-ca", type=Path, help="additional object-storage CA; system roots trusted by default")
     parser.add_argument("--raw-max-bytes", type=int, default=128 * 1024 ** 3)
+    parser.add_argument("--raw-incident-max-bytes", type=int, help="incident budget; defaults to half the raw budget on first startup")
     parser.add_argument("--legacy-wal", type=Path, default=Path("./wal-segments"),
                         help="legacy upload state must be drained before MQTT raw collection starts")
     parser.add_argument("--retry-failed-clips", action="store_true",
@@ -85,7 +86,8 @@ def main():
                 from fleetsentinel_ingest.clip_mqtt import MqttClipTransport
                 from fleetsentinel_ingest.legacy_upload_guard import require_drained_legacy_uploads
                 require_drained_legacy_uploads(args.legacy_wal)
-                raw_store = RawStore(resource, args.raw_spool, max_bytes=args.raw_max_bytes)
+                raw_store = RawStore(resource, args.raw_spool, max_bytes=args.raw_max_bytes,
+                    incident_max_bytes=args.raw_incident_max_bytes if args.raw_incident_max_bytes is not None else "auto")
                 transport = MqttClipTransport(connection, args.vehicle, object_ca=args.object_ca)
                 clip_uploader = ClipUploader(resource, raw_store, transport)
                 if args.retry_failed_clips:

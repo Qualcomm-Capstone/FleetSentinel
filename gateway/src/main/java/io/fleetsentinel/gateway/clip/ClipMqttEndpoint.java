@@ -2,6 +2,10 @@ package io.fleetsentinel.gateway.clip;
 
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import java.util.concurrent.*;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -19,6 +23,10 @@ import org.springframework.stereotype.Component;
 public class ClipMqttEndpoint {
     private final ClipMqttHandler handler;
     private final ClipMqttProperties properties;
+    private final MeterRegistry meters;
+    private Counter rejected;
+    private Timer handlerDuration;
+    private Timer replyDuration;
     private final ThreadPoolExecutor requests = new ThreadPoolExecutor(2, 2, 0, TimeUnit.SECONDS,
             new ArrayBlockingQueue<>(16), Thread.ofPlatform().name("clip-mqtt-request-", 0).factory());
     private final ScheduledExecutorService connector = Executors.newSingleThreadScheduledExecutor();
@@ -26,6 +34,11 @@ public class ClipMqttEndpoint {
     private MqttConnectOptions options;
 
     @PostConstruct void start() throws MqttException {
+        rejected = meters.counter("clip.mqtt.rejected");
+        handlerDuration = meters.timer("clip.mqtt.handler.duration");
+        replyDuration = meters.timer("clip.mqtt.reply.duration");
+        Gauge.builder("clip.mqtt.queue.size", requests, pool -> pool.getQueue().size()).register(meters);
+        Gauge.builder("clip.mqtt.active", requests, ThreadPoolExecutor::getActiveCount).register(meters);
         if (!properties.getUri().startsWith("ssl://")) throw new IllegalArgumentException("clip MQTT requires TLS");
         client = new MqttAsyncClient(properties.getUri(), properties.getClientId(), new MemoryPersistence());
         options = new MqttConnectOptions();
@@ -50,8 +63,13 @@ public class ClipMqttEndpoint {
             public void messageArrived(String topic, MqttMessage message) {
                 if (message.isRetained() || message.getPayload().length > ClipMqttHandler.MAX_BYTES) return;
                 byte[] payload = message.getPayload().clone();
-                try { requests.execute(() -> handler.handle(topic, payload, false).ifPresent(ClipMqttEndpoint.this::reply)); }
-                catch (RejectedExecutionException full) { /* Edge timeout/backoff retries; do not block network callbacks. */ }
+                try { requests.execute(() -> {
+                    var result = handlerDuration.record(() -> handler.handle(topic, payload, false));
+                    result.ifPresent(ClipMqttEndpoint.this::reply);
+                }); }
+                catch (RejectedExecutionException full) {
+                    rejected.increment(); // Edge timeout/backoff retries; never block the network callback.
+                }
             }
         });
         connector.scheduleWithFixedDelay(() -> {
@@ -65,8 +83,10 @@ public class ClipMqttEndpoint {
     }
 
     private void reply(ClipMqttHandler.Reply reply) {
+        var sample = Timer.start(meters);
         try { client.publish(reply.topic(), reply.payload(), 1, false).waitForCompletion(10000); }
         catch (MqttException e) { log.debug("Clip MQTT response lost; operation can be replayed"); }
+        finally { sample.stop(replyDuration); }
     }
     private void disconnect() {
         try { client.disconnectForcibly(0, 1000, false); } catch (MqttException ignored) { }

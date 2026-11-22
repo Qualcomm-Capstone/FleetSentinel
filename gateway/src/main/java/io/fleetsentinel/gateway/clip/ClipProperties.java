@@ -13,5 +13,6 @@ import org.springframework.validation.annotation.Validated;
 public class ClipProperties {
     private boolean enabled = true;
     private boolean workerEnabled = true;
+    @Min(10) private int workerPollIntervalMs = 500;
     @Min(60) private int leaseSeconds = 180;
 }

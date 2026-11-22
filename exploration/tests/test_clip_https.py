@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from fleetsentinel_ingest.clip_upload import ClipUploader, HttpFailure
+from fleetsentinel_ingest.clip_upload import ClipUploader, HttpFailure, ObjectTransport, UploadYielded
 from fleetsentinel_ingest.clip_mqtt import MqttClipTransport
 from fleetsentinel_ingest.collection_policy import Collector
 from fleetsentinel_ingest.mqtt_runtime import EdgeRuntime
@@ -138,6 +138,8 @@ def test_given_slow_mqtt_control_then_telemetry_continues_and_https_put_has_no_v
             worker.start()
             assert entered.wait(2)
             runtime.tick(1000, 1000)
+            assert store.scheduled() == 1
+            runtime.tick(11000, 11000)
             assert 'fleet/v1/v1/up/status' in mqtt.sent
             assert not completed.is_set()
             release.set()
@@ -163,3 +165,64 @@ def test_given_slow_mqtt_control_then_telemetry_continues_and_https_put_has_no_v
         objects.shutdown()
         objects.server_close()
         object_thread.join(2)
+
+
+def test_live_preempts_a_real_blocked_https_put_and_same_part_can_resume(certificates):
+    """The server withholds reads; interrupt must not wait for its response."""
+    import http.client
+    entered, release = threading.Event(), threading.Event()
+    payload = b"retained-original" * (512 * 1024)
+    complete_hashes, outcomes = [], []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_PUT(self):
+            remaining = int(self.headers["Content-Length"])
+            if self.path == "/blocked":
+                self.rfile.read(1024)
+                entered.set()
+                release.wait(5)
+                return
+            data = self.rfile.read(remaining)
+            complete_hashes.append(hashlib.sha256(data).hexdigest())
+            self.send_response(200)
+            self.send_header("ETag", '"resumed-part"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certificates["server"], certificates["server_key"])
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    server_thread = threading.Thread(target=lambda: server.serve_forever(poll_interval=.05), daemon=True)
+    transport = ObjectTransport(object_ca=certificates["ca"], rate_bytes=32 * 1024**2)
+    def upload():
+        try:
+            outcomes.append(transport.put(f"https://localhost:{server.server_port}/blocked", payload))
+        except BaseException as exc:
+            outcomes.append(exc)
+    sender = threading.Thread(target=upload, daemon=True)
+    server_thread.start()
+    sender.start()
+    try:
+        assert entered.wait(2)
+        started = time.monotonic()
+        transport.set_live_priority(True)
+        sender.join(2)
+        assert not sender.is_alive(), "live start waited for a blocked original upload"
+        assert time.monotonic() - started < 1
+        assert len(outcomes) == 1 and isinstance(outcomes[0], (OSError, http.client.HTTPException, UploadYielded))
+        assert not complete_hashes
+        release.set()
+        transport.set_live_priority(False)
+        assert transport.put(f"https://localhost:{server.server_port}/resumed", payload) == '"resumed-part"'
+        assert complete_hashes == [hashlib.sha256(payload).hexdigest()]
+    finally:
+        release.set()
+        transport.close()
+        sender.join(2)
+        server.shutdown()
+        server.server_close()
+        server_thread.join(2)

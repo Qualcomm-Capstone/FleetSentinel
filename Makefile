@@ -42,7 +42,7 @@ webots-ingest: ## Webots 센서를 기존 mTLS MQTT 경로로 전송 (--pki 필�
 	PYTHONPATH=exploration exploration/.venv/bin/python exploration/scripts/webots_ingest.py --state-dir $(WEBOTS_STATE) --profile nuscenes $(WEBOTS_ARGS)
 
 webots-test: ## Webots 센서 인코딩·좌표·시나리오 단위 검증
-	PYTHONPATH=exploration exploration/.venv/bin/python -m pytest -q exploration/tests/test_webots_source.py exploration/tests/test_webots_export.py
+	PYTHONPATH=exploration exploration/.venv/bin/python -m pytest -q exploration/tests/test_webots_source.py exploration/tests/test_webots_export.py exploration/tests/test_live_media.py
 
 WEBOTS_EXPORT_ARGS ?= --state-dir data/webots-edge --out data/webots-nuscenes
 .PHONY: webots-export webots-export-live-test

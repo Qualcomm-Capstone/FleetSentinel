@@ -101,6 +101,7 @@ class Collector:
         self.store = store
         self.raw_store, self.clip_uploader = raw_store, clip_uploader
         self.live_edge = live_edge
+        self.raw_exports = None
         if raw_store is not None:
             with store.atomic():
                 store.db.execute("CREATE TABLE IF NOT EXISTS raw_anomaly_episodes "
@@ -244,6 +245,28 @@ class Collector:
                         raise ValueError("stale live version")
                     self.store.set_meta("live_desired", json.dumps(command, sort_keys=True))
                     result["live"] = self.live_edge.status()
+                elif command["type"] in ("raw_export_request", "raw_export_status", "raw_export_retry"):
+                    if self.raw_exports is None:
+                        raise ValueError("raw export is disabled")
+                    if command["type"] == "raw_export_request":
+                        result["export"] = self.raw_exports.request(command, context={
+                            "snapshot_time_us": now * 1000,
+                            "snapshot_scope": "request_time",
+                            "collection_policy": asdict(self.policy),
+                            "replay": json.loads(self.store.get_meta("scene_replay") or "{}"),
+                            "raw_diagnostics": self.raw_store.diagnostics(),
+                            "incident_episodes": [dict(event_us=row[0], request_id=row[1]) for row in
+                                self.store.db.execute("SELECT event_us,request_id FROM raw_anomaly_episodes WHERE event_us>=? AND event_us<? ORDER BY event_us",
+                                    (command["start_us"], command["end_us"]))],
+                            "model_version": None,
+                            "unavailable": ["onboard_model_output", "model_version", "actuator_decisions", "diagnostics_at_capture_time"],
+                        })
+                    else:
+                        identity(command["request_id"])
+                        action = self.raw_exports.retry if command["type"] == "raw_export_retry" else self.raw_exports.status
+                        result["export"] = action(command["request_id"])
+                        if result["export"] is None:
+                            raise ValueError("unknown export request")
                 elif command["type"] == "history_request":
                     start, end = command["start_ms"], command["end_ms"]
                     if type(start) is not int or type(end) is not int or not now - self.store.retention_ms <= start <= end <= now:

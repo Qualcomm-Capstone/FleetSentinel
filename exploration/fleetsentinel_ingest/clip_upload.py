@@ -21,6 +21,10 @@ PART_BYTES = 16 * 1024 * 1024
 RATE_BYTES = 4 * 1024 * 1024
 
 
+class UploadYielded(Exception):
+    """Live viewing preempted a part; its durable multipart state is retryable."""
+
+
 class HttpFailure(Exception):
     def __init__(self, status):
         self.status = status
@@ -30,12 +34,24 @@ class HttpFailure(Exception):
 
 class ObjectTransport:
     """HTTPS PUT to signed object URLs; never sends vehicle client credentials."""
-    def __init__(self, *, object_ca=None, monotonic=time.monotonic, sleep=time.sleep):
+    def __init__(self, *, object_ca=None, monotonic=time.monotonic, sleep=time.sleep, rate_bytes=RATE_BYTES):
+        if type(rate_bytes) is not int or rate_bytes <= 0:
+            raise ValueError("object upload rate must be positive integer bytes/second")
+        self.rate_bytes = rate_bytes
         self.object_tls = ssl.create_default_context()
         if object_ca is not None:
             self.object_tls.load_verify_locations(cafile=str(object_ca))
         self.monotonic, self.sleep = monotonic, sleep
         self._active, self._lock = None, threading.Lock()
+        self.live_priority = threading.Event()
+
+    def set_live_priority(self, active):
+        was_active = self.live_priority.is_set()
+        self.live_priority.set() if active else self.live_priority.clear()
+        if active and not was_active:
+            # Interrupt a blocking send as well as future chunks. Calling the
+            # base implementation keeps the MQTT control transport alive.
+            ObjectTransport.close(self)
 
     @staticmethod
     def validate_url(url):
@@ -63,6 +79,8 @@ class ObjectTransport:
         connection.close()
 
     def put(self, url, data):
+        if self.live_priority.is_set():
+            raise UploadYielded()
         connection, target = self._connection(url, self.object_tls, 120)
         try:
             connection.putrequest("PUT", target)
@@ -71,9 +89,11 @@ class ObjectTransport:
             connection.endheaders()
             started = self.monotonic()
             for offset in range(0, len(data), 64 * 1024):
+                if self.live_priority.is_set():
+                    raise UploadYielded()
                 chunk = data[offset:offset + 64 * 1024]
                 # Pace before sending so even short parts obey the bandwidth cap.
-                delay = started + (offset + len(chunk)) / RATE_BYTES - self.monotonic()
+                delay = started + (offset + len(chunk)) / self.rate_bytes - self.monotonic()
                 if delay > 0:
                     self.sleep(delay)
                 connection.send(chunk)
@@ -119,6 +139,14 @@ class ClipUploader:
                 keys = ("t_start_us", "t_end_us", "size_bytes", "sha256", "scene_id",
                         "sensor_channels", "sample_count", "calibration")
                 manifest = {key: file[key] for key in keys}
+                # MCAP producers may retain calibration as structured JSON.
+                # The clip API and Protobuf map carries JSON strings; preserve existing
+                # serialized values without double encoding or inventing fields.
+                manifest["calibration"] = {
+                    key: value if isinstance(value, str) else json.dumps(
+                        value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+                    for key, value in manifest["calibration"].items()
+                }
                 manifest.update(request_id=file["id"], part_size_bytes=PART_BYTES)
                 wire = json.dumps(manifest, sort_keys=True, separators=(",", ":"))
                 self.store.db.execute("INSERT INTO clip_uploads VALUES (?,?,NULL,'{}','QUEUED',0,0,NULL)",
@@ -186,6 +214,8 @@ class ClipUploader:
 
     def step(self):
         """Do one due operation. Called only by the upload worker, never MQTT tick."""
+        if getattr(self.transport, "live_priority", None) is not None and self.transport.live_priority.is_set():
+            return False
         with self._step_lock:
             for file in self.raw_store.pending_files():
                 local = self._load_or_create(file)
@@ -240,7 +270,14 @@ class ClipUploader:
             local["parts"][str(missing)] = self.transport.put(entries[0]["url"], data)
             local.update(state="UPLOADING", attempts=0, next_retry_us=0, error=None)
             self._save(file["id"], local)
+        except UploadYielded:
+            local.update(state="QUEUED", next_retry_us=0, error=None)
+            self._save(file["id"], local)
         except (OSError, http.client.HTTPException, HttpFailure, ValueError, KeyError, TypeError) as exc:
+            if getattr(self.transport, "live_priority", None) is not None and self.transport.live_priority.is_set():
+                local.update(state="QUEUED", next_retry_us=0, error=None)
+                self._save(file["id"], local)
+                return
             retry = (isinstance(exc, (OSError, http.client.HTTPException))
                      or isinstance(exc, HttpFailure) and
                      (exc.status == 429 or exc.status >= 500

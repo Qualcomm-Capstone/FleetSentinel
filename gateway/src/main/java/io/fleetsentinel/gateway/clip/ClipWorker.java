@@ -2,6 +2,9 @@ package io.fleetsentinel.gateway.clip;
 
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import java.nio.charset.StandardCharsets;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -23,6 +26,7 @@ public class ClipWorker {
     private final ClipObjectStore objects;
     private final KafkaTemplate<byte[], byte[]> kafka;
     private final ClipProperties properties;
+    private final MeterRegistry meters;
     private final Semaphore slots = new Semaphore(2);
     private final ExecutorService workers = Executors.newFixedThreadPool(2,
             Thread.ofPlatform().name("clip-worker-", 0).factory());
@@ -31,7 +35,10 @@ public class ClipWorker {
 
     @PostConstruct
     void start() {
-        if (properties.isWorkerEnabled()) scheduler.scheduleWithFixedDelay(this::poll, 0, 500, TimeUnit.MILLISECONDS);
+        Gauge.builder("clip.worker.active", slots, permits -> 2 - permits.availablePermits()).register(meters);
+        for (ClipState state : ClipState.values()) meters.timer("clip.worker.duration", "state", state.name());
+        if (properties.isWorkerEnabled()) scheduler.scheduleWithFixedDelay(
+                this::poll, 0, properties.getWorkerPollIntervalMs(), TimeUnit.MILLISECONDS);
     }
 
     private void poll() {
@@ -51,6 +58,8 @@ public class ClipWorker {
 
     /** Exposed package-wide to exercise crash boundaries with real external services. */
     void process(ClipJob claim) {
+        var measurement = Timer.start(meters);
+        String initialState = claim.state.name();
         var alive = new AtomicBoolean(true);
         var heartbeat = scheduler.scheduleAtFixedRate(() -> {
             try { if (!store.renew(claim)) alive.set(false); }
@@ -97,7 +106,10 @@ public class ClipWorker {
             log.warn("Clip work deferred: id={} state={} reason={}", claim.id, claim.state, reason);
             try { store.retry(claim, reason, terminal); }
             catch (RuntimeException dbFailure) { log.warn("Clip retry persistence failed: id={}", claim.id); }
-        } finally { heartbeat.cancel(false); }
+        } finally {
+            heartbeat.cancel(false);
+            measurement.stop(meters.timer("clip.worker.duration", "state", initialState));
+        }
     }
 
     @PreDestroy

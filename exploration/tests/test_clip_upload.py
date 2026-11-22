@@ -79,6 +79,24 @@ def uploader(setup):
     return ClipUploader(store, raw, transport, clock_us=lambda: clock[0], jitter=lambda: 0)
 
 
+def test_structured_calibration_preserves_values_and_serialized_entries_across_restart(setup):
+    store, raw, transport, clock = setup
+    calibration = {"CAM_FRONT": {"translation": [1.25, 0, 2], "source": "webots"},
+                   "LIDAR_TOP": '{"intensity":"unavailable"}'}
+    raw.files[0]["calibration"] = calibration
+    worker = uploader(setup)
+    transport.fail = OSError("reply lost")
+    worker.step()
+    sent = transport.creates[0]["calibration"]
+    assert json.loads(sent["CAM_FRONT"]) == calibration["CAM_FRONT"]
+    assert sent["LIDAR_TOP"] == calibration["LIDAR_TOP"]
+    assert raw.files[0]["calibration"] == calibration
+    clock[0] = worker.status_for_file("stable-file")["next_retry_us"]
+    transport.fail = None
+    uploader(setup).step()
+    assert transport.creates[0] == transport.creates[1]
+
+
 def test_given_selected_file_when_create_response_lost_then_manifest_and_backoff_survive_restart(setup):
     store, raw, transport, clock = setup
     worker = uploader(setup)
@@ -322,7 +340,8 @@ def test_given_completed_receipt_with_wrong_checksum_then_keep_raw_pin(setup):
     assert not raw.receipts
 
 
-def test_given_tls_transport_when_put_then_no_vehicle_credentials_and_paced_bytes(monkeypatch):
+@pytest.mark.parametrize("rate_mib", [1, 4, 32])
+def test_given_tls_transport_when_put_then_no_vehicle_credentials_and_paced_bytes(monkeypatch, rate_mib):
     import fleetsentinel_ingest.clip_upload as module
     contexts, connections, elapsed = [], [], [0.0]
 
@@ -368,14 +387,14 @@ def test_given_tls_transport_when_put_then_no_vehicle_credentials_and_paced_byte
     monkeypatch.setattr(module.http.client, "HTTPSConnection", Connection)
     def sleep(seconds):
         elapsed[0] += seconds
-    transport = ObjectTransport(monotonic=lambda: elapsed[0], sleep=sleep)
+    transport = ObjectTransport(monotonic=lambda: elapsed[0], sleep=sleep, rate_bytes=rate_mib * 1024 * 1024)
     data = b"r" * 100000
     assert transport.put("https://objects/part?signature=secret", data) == '"ETag"'
     assert contexts[0].cert is None
     assert [(c.host, c.timeout) for c in connections] == [("objects", 120)]
     assert b"".join(connections[0].sent) == data
     assert max(map(len, connections[0].sent)) <= 64 * 1024
-    assert elapsed[0] == pytest.approx(len(data) / (4 * 1024 * 1024))
+    assert elapsed[0] == pytest.approx(len(data) / (rate_mib * 1024 * 1024))
     assert all(c.closed for c in connections)
     Response.status = 307
     with pytest.raises(HttpFailure) as failure:
