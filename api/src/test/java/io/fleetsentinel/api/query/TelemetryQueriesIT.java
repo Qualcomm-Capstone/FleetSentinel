@@ -2,7 +2,10 @@ package io.fleetsentinel.api.query;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.fleetsentinel.api.analytics.OperationsQueries;
+import io.fleetsentinel.api.analytics.OperationsQueries.Period;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
@@ -17,6 +20,7 @@ import org.testcontainers.utility.MountableFile;
 class TelemetryQueriesIT {
     private static GenericContainer<?> database;
     private static TelemetryQueries queries;
+    private static JdbcClient jdbc;
     private static final Instant START = Instant.parse("2026-10-27T00:00:00.123456Z");
 
     @BeforeAll
@@ -36,7 +40,7 @@ class TelemetryQueriesIT {
             assertThat(schema.getExitCode()).as("ClickHouse schema: %s", schema.getStderr()).isZero();
             url = "jdbc:ch://" + database.getHost() + ":" + database.getMappedPort(8123) + "/fleet";
         }
-        var jdbc = JdbcClient.create(new DriverManagerDataSource(
+        jdbc = JdbcClient.create(new DriverManagerDataSource(
                 url, "default", ""));
         queries = new TelemetryQueries(jdbc);
         assertThat(queries.health().counts()).isEqualTo(new io.fleetsentinel.api.model.PipelineHealth.Counts(0, 0, 0));
@@ -126,4 +130,76 @@ class TelemetryQueriesIT {
         assertThat(health.totalMissing()).isEqualTo(2);
         assertThat(health.duplicatePressure()).hasSize(3);
     }
+    @Test
+    void operationsDeduplicateRetriesAndRollOldHoursIntoOneDay() {
+        Instant now = Instant.now();
+        Instant oldDay = now.truncatedTo(ChronoUnit.DAYS).minus(40, ChronoUnit.DAYS);
+        long morning = oldDay.plus(9, ChronoUnit.HOURS).toEpochMilli();
+        long afternoon = oldDay.plus(15, ChronoUnit.HOURS).toEpochMilli();
+        for (long time : new long[] {morning, afternoon, morning}) {
+            jdbc.sql("""
+                    INSERT INTO fleet.operational_alerts_raw (vehicle_id, event_id, kind, event_time_ms)
+                    VALUES ('operations-av', :event_id, 'UNPLANNED_STOP', :event_time)
+                    """).param("event_id", "stop-" + time).param("event_time", time).update();
+        }
+        var operations = new OperationsQueries(jdbc);
+        var before = operations.report(Period.DAYS_365, now);
+        assertThat(before.totals()).containsEntry("UNPLANNED_STOP", 2L);
+        assertThat(operations.report(Period.DAYS_7, now).totals()).doesNotContainKey("UNPLANNED_STOP");
+
+        jdbc.sql("OPTIMIZE TABLE fleet.operational_rollup FINAL").update();
+        assertThat(jdbc.sql("""
+                SELECT count() FROM fleet.operational_rollup
+                WHERE vehicle_id = 'operations-av' AND hour_utc = day_utc
+                """).query(Long.class).single()).isEqualTo(1L);
+        assertThat(operations.report(Period.DAYS_365, now)).isEqualTo(before);
+    }
+
+    @Test
+    void recentHourKeepsMinuteBoundariesAndDeduplicatesObservationsAndAlerts() {
+        Instant lastMinute = Instant.now().truncatedTo(ChronoUnit.DAYS);
+        Instant firstMinute = lastMinute.minus(59, ChronoUnit.MINUTES);
+        Instant recentMinute = lastMinute.minus(1, ChronoUnit.MINUTES);
+        long[] eventTimes = {
+                firstMinute.toEpochMilli() - 1,
+                recentMinute.toEpochMilli() + 123,
+                recentMinute.toEpochMilli() + 123,
+                lastMinute.toEpochMilli() + 321,
+                lastMinute.plus(1, ChronoUnit.MINUTES).toEpochMilli(),
+        };
+        for (long time : eventTimes) {
+            jdbc.sql("""
+                    INSERT INTO fleet.operational_alerts_raw (vehicle_id, event_id, kind, event_time_ms)
+                    VALUES ('minute-av', :id, 'SENSOR_FAULT', :time)
+                    """).param("id", "fault-" + time).param("time", time).update();
+        }
+        for (Instant minute : new Instant[]{firstMinute.minusSeconds(60), recentMinute, recentMinute, lastMinute}) {
+            jdbc.sql("""
+                    INSERT INTO fleet.operational_rollup
+                        (day_utc, vehicle_id, metric, hour_utc, observed_minutes)
+                    SELECT toStartOfDay(stamp), 'minute-av', 'STATUS_MINUTE', toStartOfHour(stamp),
+                           groupBitmapState(toUInt32(intDiv(toUnixTimestamp(stamp), 60)))
+                    FROM (SELECT toDateTime(:epoch, 'UTC') AS stamp)
+                    GROUP BY stamp
+                    """).param("epoch", minute.getEpochSecond()).update();
+        }
+
+        var report = new OperationsQueries(jdbc).report(Period.HOURS_1, lastMinute.plusSeconds(17));
+
+        assertThat(report.resolution()).isEqualTo("minute");
+        assertThat(report.from()).isEqualTo(firstMinute);
+        assertThat(report.until()).isEqualTo(lastMinute.plusSeconds(60));
+        assertThat(report.trend()).hasSize(60);
+        assertThat(report.trend().getFirst().start()).isEqualTo(firstMinute);
+        assertThat(report.trend().getFirst().metrics()).isEmpty();
+        assertThat(report.trend().get(58).metrics()).containsEntry("SENSOR_FAULT", 1L)
+                .containsEntry("STATUS_MINUTE", 1L);
+        assertThat(report.trend().getLast().metrics()).isEqualTo(report.trend().get(58).metrics());
+        assertThat(report.totals()).containsEntry("SENSOR_FAULT", 2L).containsEntry("STATUS_MINUTE", 2L);
+        assertThat(report.vehicles()).singleElement().satisfies(vehicle -> {
+            assertThat(vehicle.vehicleId()).isEqualTo("minute-av");
+            assertThat(vehicle.metrics()).isEqualTo(report.totals());
+        });
+    }
+
 }

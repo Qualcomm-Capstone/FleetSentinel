@@ -15,7 +15,7 @@
 CREATE DATABASE IF NOT EXISTS fleet;
 
 -- ────────────────────────────────────────────────────────────────────────
--- ① 신호 (vehicle-signal.avsc)
+-- ① 신호 (VehicleSignal)
 -- ────────────────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS fleet.signals_raw
 (
@@ -31,8 +31,7 @@ CREATE TABLE IF NOT EXISTS fleet.signals_raw
     log_time     DateTime64(6, 'UTC'),
     ingest_time  DateTime64(6, 'UTC') DEFAULT now64(6),
 
-    -- 채널마다 필드가 달라 맵으로 담는다. 타입별로 셋인 이유는
-    -- Avro union 을 피하기 위해서다(data-design.md §5.1).
+    -- Protobuf VehicleSignal과 동일한 세 가지 타입별 맵을 유지한다.
     values_num   Map(String, Float64),
     values_vec   Map(String, Array(Float64)),
     values_str   Map(String, String),
@@ -49,7 +48,7 @@ PARTITION BY toYYYYMMDD(sensor_time)
 TTL toDateTime(sensor_time) + INTERVAL 10 YEAR;
 
 -- ────────────────────────────────────────────────────────────────────────
--- ② 객체 메타데이터 (perception-object.avsc)
+-- ② 객체 메타데이터 (PerceptionObject)
 -- ────────────────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS fleet.perception_raw
 (
@@ -90,7 +89,7 @@ ORDER BY (vehicle_id, boot_id, seq)
 PARTITION BY toYYYYMMDD(sensor_time);
 
 -- ────────────────────────────────────────────────────────────────────────
--- ③ 원시 로그 참조 (segment-ref.avsc) — 클립 카탈로그
+-- ③ 원시 로그 참조 (SegmentRef) — 클립 카탈로그
 -- ────────────────────────────────────────────────────────────────────────
 CREATE TABLE IF NOT EXISTS fleet.segments_raw
 (
@@ -175,3 +174,76 @@ SELECT
     expected - received         AS missing   -- > 0 이면 결번 = 유실
 FROM fleet.signals FINAL
 GROUP BY vehicle_id, boot_id;
+
+-- Fleet operations analytics. Identities must be stable across Kafka and sink retries.
+CREATE TABLE IF NOT EXISTS fleet.operational_alerts_raw
+(
+    vehicle_id String,
+    event_id String,
+    kind LowCardinality(String),
+    event_time_ms UInt64,
+    detected_at_ms Nullable(UInt64),
+    message String,
+    received_at DateTime('UTC') DEFAULT now()
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(received_at)
+ORDER BY (vehicle_id, event_id)
+TTL received_at + INTERVAL 14 DAY DELETE;
+
+ALTER TABLE fleet.operational_alerts_raw
+    ADD COLUMN IF NOT EXISTS detected_at_ms Nullable(UInt64),
+    ADD COLUMN IF NOT EXISTS message String,
+    ADD COLUMN IF NOT EXISTS boot_id String,
+    ADD COLUMN IF NOT EXISTS location String,
+    ADD COLUMN IF NOT EXISTS latitude Nullable(Float64),
+    ADD COLUMN IF NOT EXISTS longitude Nullable(Float64);
+
+CREATE TABLE IF NOT EXISTS fleet.operational_rollup
+(
+    day_utc DateTime('UTC'),
+    vehicle_id String,
+    metric LowCardinality(String),
+    hour_utc DateTime('UTC'),
+    event_ids AggregateFunction(uniqExact, String),
+    observed_minutes AggregateFunction(groupBitmap, UInt32)
+)
+ENGINE = AggregatingMergeTree
+PARTITION BY toYYYYMM(day_utc)
+ORDER BY (day_utc, vehicle_id, metric, hour_utc)
+TTL day_utc + INTERVAL 30 DAY
+    GROUP BY day_utc, vehicle_id, metric
+    SET hour_utc = min(day_utc),
+        event_ids = uniqExactMergeState(event_ids),
+        observed_minutes = groupBitmapMergeState(observed_minutes),
+    day_utc + INTERVAL 365 DAY DELETE;
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS fleet.operational_alerts_mv
+TO fleet.operational_rollup AS
+SELECT
+    toStartOfDay(event_time)::DateTime('UTC') AS day_utc,
+    vehicle_id,
+    kind AS metric,
+    toStartOfHour(event_time)::DateTime('UTC') AS hour_utc,
+    uniqExactState(event_id) AS event_ids
+FROM
+(
+    SELECT vehicle_id, event_id, kind, fromUnixTimestamp64Milli(toInt64(event_time_ms), 'UTC') AS event_time
+    FROM fleet.operational_alerts_raw
+    WHERE kind IN ('ODD_EXITED', 'UNPLANNED_STOP', 'SENSOR_FAULT', 'TELEMETRY_STALE')
+)
+GROUP BY day_utc, vehicle_id, metric, hour_utc;
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS fleet.operational_status_mv
+TO fleet.operational_rollup AS
+SELECT
+    toStartOfDay(sensor_time)::DateTime('UTC') AS day_utc,
+    toString(vehicle_id) AS vehicle_id,
+    arrayJoin(if(values_num['mission_active'] = 1,
+        ['STATUS_MINUTE', 'ACTIVE_MINUTE'], ['STATUS_MINUTE'])) AS metric,
+    toStartOfHour(sensor_time)::DateTime('UTC') AS hour_utc,
+    groupBitmapState(toUInt32(intDiv(toUnixTimestamp(sensor_time), 60))) AS observed_minutes
+FROM fleet.signals_raw
+WHERE channel = 'fleet_status' AND mapContains(values_num, 'mission_active')
+    AND values_num['mission_active'] IN (0, 1)
+GROUP BY day_utc, vehicle_id, metric, hour_utc;

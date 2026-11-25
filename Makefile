@@ -64,7 +64,7 @@ fleet-replay: ## 기존 MQTT 브로커/bridge로 소규모 차량 재생 (차량
 
 .PHONY: help up down restart ps logs topics smoke clean pull config ha-demo \
         certs gateway gateway-test ship ship-impersonate verify-kafka \
-        mcap ch-schema flink-build flink-submit flink-test k8s-render \
+        mcap ch-schema ch-backfill-operations flink-build flink-submit flink-test k8s-render \
         api api-build dashboard
 
 help: ## 명령 목록
@@ -136,10 +136,14 @@ FLINK_JAR := flink-pipeline/build/libs/flink-pipeline-0.1.0.jar
 # nuScenes fixture의 지도 범위를 감싼 개발용 사각 경계다. 실제 ODD 정책이 아니다.
 ODD_BOUNDS ?= singapore-onenorth=1.2980,1.2990,103.7882,103.7887;boston-seaport=42.3445,42.3518,-71.0507,-71.0341
 
-ch-schema: ## ClickHouse 스키마 + FINAL 뷰 적용
+ch-schema: ## ClickHouse 스키마·운행 지표 MV·TTL 적용
 	$(COMPOSE) exec -T clickhouse clickhouse-client --user fleet --password fleet \
 	  --multiquery < infra/clickhouse/001-schema.sql
 	@echo "적용 완료 — 애플리케이션은 _raw 가 아니라 뷰를 본다(L-14)"
+
+ch-backfill-operations: ## 기존 fleet_status를 운행 통계에 반영 (재실행 가능)
+	$(COMPOSE) exec -T clickhouse clickhouse-client --user fleet --password fleet \
+	  --multiquery < infra/clickhouse/backfill-operational-status.sql
 
 flink-test: ## Flink 잡 테스트 (Python 이식 대조 포함)
 	$(GRADLE) :flink-pipeline:test
