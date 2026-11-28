@@ -1,0 +1,56 @@
+# Minimal Flink cluster for the disposable Webots pipeline integration test.
+# MQTT, Kafka and ClickHouse are created and removed by the test itself.
+name: fleet-webots-validation
+services:
+  jobmanager:
+    image: flink:2.0.0-java17
+    # A new named volume belongs to root; Flink's entrypoint drops to flink.
+    entrypoint: ["/bin/sh", "-c", "chown flink:flink /tmp/webots-checkpoints && exec /docker-entrypoint.sh jobmanager"]
+    mem_limit: 1024m
+    ports:
+      - "127.0.0.1:8081:8081"
+    networks: [fleet]
+    environment:
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: jobmanager
+        jobmanager.memory.process.size: 768m
+        state.backend.type: hashmap
+        state.checkpoints.dir: file:///tmp/webots-checkpoints
+        state.savepoints.dir: file:///tmp/webots-checkpoints/savepoints
+        execution.checkpointing.mode: EXACTLY_ONCE
+    volumes:
+      - checkpoints:/tmp/webots-checkpoints
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8081/overview >/dev/null"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  taskmanager:
+    image: flink:2.0.0-java17
+    command: taskmanager
+    mem_limit: 1792m
+    networks: [fleet]
+    depends_on:
+      jobmanager:
+        condition: service_healthy
+        restart: true
+    environment:
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: jobmanager
+        taskmanager.memory.process.size: 1536m
+        taskmanager.numberOfTaskSlots: 2
+        state.backend.type: hashmap
+        state.checkpoints.dir: file:///tmp/webots-checkpoints
+        state.savepoints.dir: file:///tmp/webots-checkpoints/savepoints
+    volumes:
+      - checkpoints:/tmp/webots-checkpoints
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://jobmanager:8081/overview | grep -Eq '\"taskmanagers\"[[:space:]]*:[[:space:]]*[1-9]'"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+networks:
+  fleet:
+    name: fleet
+volumes:
+  checkpoints:

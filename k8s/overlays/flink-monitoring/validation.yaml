@@ -1,0 +1,29 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: flink-validation}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: flink-validation}}
+  template:
+    metadata: {labels: {app: flink-validation}}
+    spec:
+      containers:
+        - name: validation
+          image: fleetsentinel/flink-validation:local
+          ports:
+            - {name: metrics, containerPort: 9100}
+            - {name: sql, containerPort: 8123}
+          readinessProbe: {tcpSocket: {port: sql}}
+          env:
+            - name: CH_USER
+              valueFrom: {secretKeyRef: {name: fleet-secrets, key: CLICKHOUSE_USER}}
+            - name: CH_PASSWORD
+              valueFrom: {secretKeyRef: {name: fleet-secrets, key: CLICKHOUSE_PASSWORD}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: flink-validation}
+spec:
+  selector: {app: flink-validation}
+  ports:
+    - {name: sql, port: 8123, targetPort: sql}

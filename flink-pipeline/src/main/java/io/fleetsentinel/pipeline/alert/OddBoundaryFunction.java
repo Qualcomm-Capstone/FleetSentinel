@@ -34,6 +34,7 @@ public class OddBoundaryFunction extends KeyedProcessFunction<String, Decoded, A
     private transient ValueState<Double> lastLatitude;
     private transient ValueState<Double> lastLongitude;
     private transient ValueState<Long> lastEventTime;
+    private transient AlertMetrics flow;
     private transient Counter missingBounds;
     private transient Counter latePositions;
 
@@ -68,12 +69,13 @@ public class OddBoundaryFunction extends KeyedProcessFunction<String, Decoded, A
         lastLongitude = getRuntimeContext().getState(new ValueStateDescriptor<>("odd-last-lon", Double.class));
         lastEventTime = getRuntimeContext().getState(new ValueStateDescriptor<>("odd-last-event-time", Long.class));
         missingBounds = getRuntimeContext().getMetricGroup().addGroup("alerts").counter("odd_missing_bounds");
+        flow = new AlertMetrics(getRuntimeContext().getMetricGroup());
         latePositions = getRuntimeContext().getMetricGroup().addGroup("alerts").counter("odd_late_positions");
     }
 
     @Override
     public void processElement(Decoded value, Context ctx, Collector<AlertEvent> out) throws Exception {
-        if (!value.liveAt(ctx.timerService().currentProcessingTime())) return;
+        if (flow.skip(value, ctx.timerService().currentProcessingTime())) return;
         String currentLocation = value.signalLocation();
         Double latitude = value.latitude();
         Double longitude = value.longitude();
@@ -87,6 +89,7 @@ public class OddBoundaryFunction extends KeyedProcessFunction<String, Decoded, A
         Long previousEventTime = lastEventTime.value();
         if (previousEventTime != null && eventTime <= previousEventTime) {
             latePositions.inc();
+            flow.outOfOrder();
             return;
         }
         lastEventTime.update(eventTime);
@@ -120,6 +123,7 @@ public class OddBoundaryFunction extends KeyedProcessFunction<String, Decoded, A
                 beginExcursion(value, ctx);
                 out.collect(AlertEvent.odd(Type.ODD_EXITED, Severity.WARNING, position,
                         detectedAt, transitionId(value), "첫 위치가 ODD 경계 밖에서 관측됐다"));
+                flow.transition(Type.ODD_EXITED);
             }
             return;
         }
@@ -129,11 +133,13 @@ public class OddBoundaryFunction extends KeyedProcessFunction<String, Decoded, A
             beginExcursion(value, ctx);
             out.collect(AlertEvent.odd(Type.ODD_EXITED, Severity.WARNING, position,
                     detectedAt, transitionId(value), "차량이 ODD 경계를 벗어났다"));
+            flow.transition(Type.ODD_EXITED);
         } else if (wasOutside && !nowOutside) {
             outside.update(false);
             clearExcursion(ctx);
             out.collect(AlertEvent.odd(Type.ODD_RETURNED, Severity.INFO, position,
                     detectedAt, transitionId(value), "차량이 ODD 경계 안으로 복귀했다"));
+            flow.transition(Type.ODD_RETURNED);
         }
     }
 
@@ -166,6 +172,7 @@ public class OddBoundaryFunction extends KeyedProcessFunction<String, Decoded, A
         out.collect(AlertEvent.odd(Type.ODD_SUSTAINED, Severity.CRITICAL, position,
                 timestamp, bootId + ":" + seq,
                 "ODD 이탈 상태가 %d초 이상 이어졌다".formatted(sustainedAfterMs / 1000)));
+        flow.transition(Type.ODD_SUSTAINED);
         pendingTimer.clear();
     }
 

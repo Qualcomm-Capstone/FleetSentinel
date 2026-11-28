@@ -1,0 +1,392 @@
+{
+  "uid": "fleetsentinel-flink-operations",
+  "title": "FleetSentinel · Flink Job Monitoring",
+  "description": "Kafka 입력, Flink 태스크, 체크포인트와 메트릭 수집 상태를 확인합니다.",
+  "tags": [
+    "FleetSentinel",
+    "Flink",
+    "monitoring"
+  ],
+  "schemaVersion": 41,
+  "timezone": "browser",
+  "editable": true,
+  "refresh": "10s",
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Kafka Source Throughput",
+      "description": "Kafka 소스의 초당 출력 레코드를 서브태스크 전체에서 합산합니다.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "flink-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "rec/s",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "flink-prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum by (job_name) (flink_taskmanager_job_task_numRecordsOutPerSecond{job_name=~\"${flink_job:regex}\",task_name=~\"Source:.*kafka.*\"})",
+          "legendFormat": "{{job_name}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Kafka Consumer Lag",
+      "description": "Kafka 소스가 읽지 않은 레코드 수입니다. 잡별로 소스 서브태스크를 합산합니다.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "flink-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "flink-prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum by (job_name) (flink_taskmanager_job_task_operator_pendingRecords{job_name=~\"${flink_job:regex}\"})",
+          "legendFormat": "{{job_name}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Task Backpressure",
+      "description": "태스크별 가장 많이 막힌 서브태스크가 출력 버퍼를 기다린 시간 비율입니다. Flink 기준으로 10% 초과는 낮음, 50% 초과는 높음입니다.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "flink-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "max": 100,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 10
+              },
+              {
+                "color": "red",
+                "value": 50
+              }
+            ]
+          },
+          "custom": {
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "flink-prometheus"
+          },
+          "editorMode": "code",
+          "expr": "max by (job_name, task_name) (flink_taskmanager_job_task_backPressuredTimeMsPerSecond{job_name=~\"${flink_job:regex}\"}) / 10",
+          "legendFormat": "{{job_name}} · {{task_name}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Last Completed Checkpoint Duration",
+      "description": "잡별 마지막 완료 체크포인트의 소요 시간입니다. 실패 건수는 아래 패널에서 함께 확인합니다.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "flink-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "flink-prometheus"
+          },
+          "editorMode": "code",
+          "expr": "max by (job_name) (flink_jobmanager_job_lastCheckpointDuration{job_name=~\"${flink_job:regex}\"})",
+          "legendFormat": "{{job_name}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Failed Checkpoints & Job Restarts (5m)",
+      "description": "새로 발생한 체크포인트 실패와 잡 재시작을 잡별로 표시합니다.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "flink-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "flink-prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum by (job_name) (increase(flink_jobmanager_job_numberOfFailedCheckpoints{job_name=~\"${flink_job:regex}\"}[5m]))",
+          "legendFormat": "{{job_name}} · Failed Checkpoints",
+          "refId": "A",
+          "range": true
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "flink-prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum by (job_name) (increase(flink_jobmanager_job_numRestarts{job_name=~\"${flink_job:regex}\"}[5m]))",
+          "legendFormat": "{{job_name}} · Job Restarts",
+          "refId": "B",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Prometheus Scrape Target Health",
+      "description": "Prometheus가 JobManager와 TaskManager 메트릭을 수집하는지 확인합니다. 1은 연결, 0은 수집 실패입니다.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "flink-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0,
+          "color": {
+            "mode": "palette-classic"
+          },
+          "max": 1,
+          "custom": {
+            "lineInterpolation": "stepAfter"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "calcs": [
+            "lastNotNull"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "flink-prometheus"
+          },
+          "editorMode": "code",
+          "expr": "min by (job) (up{job=~\"flink-(jobmanager|taskmanager)\"})",
+          "legendFormat": "{{job}}",
+          "refId": "A",
+          "range": true
+        }
+      ]
+    }
+  ],
+  "templating": {
+    "list": [
+      {
+        "name": "flink_job",
+        "label": "Flink Job",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "flink-prometheus"
+        },
+        "query": "label_values(flink_jobmanager_job_lastCheckpointDuration, job_name)",
+        "includeAll": true,
+        "allValue": ".*",
+        "multi": true,
+        "refresh": 2,
+        "current": {
+          "text": "All",
+          "value": "$__all"
+        }
+      }
+    ]
+  }
+}

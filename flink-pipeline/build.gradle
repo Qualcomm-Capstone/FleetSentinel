@@ -9,8 +9,7 @@ java {
 }
 
 def flinkVersion = '2.0.0'
-def providedFlink = ['flink-streaming-java', 'flink-clients',
-                     'flink-statebackend-rocksdb', 'flink-connector-base']
+def providedFlink = ['flink-streaming-java', 'flink-clients', 'flink-connector-base']
 
 dependencies {
     // Supplied by the Flink cluster, but also needed by the local test harness.

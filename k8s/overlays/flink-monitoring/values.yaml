@@ -1,0 +1,45 @@
+defaultRules:
+  create: false
+alertmanager:
+  enabled: false
+nodeExporter:
+  enabled: false
+kubeStateMetrics:
+  enabled: false
+kubeApiServer:
+  enabled: false
+kubeControllerManager:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeEtcd:
+  enabled: false
+kubeProxy:
+  enabled: false
+kubelet:
+  enabled: false
+coreDns:
+  enabled: false
+prometheusOperator:
+  tls: {enabled: false}
+  admissionWebhooks:
+    enabled: false
+grafana:
+  grafana.ini:
+    auth.anonymous: {enabled: true, org_role: Viewer}
+    analytics: {check_for_updates: false}
+  defaultDashboardsEnabled: false
+  sidecar:
+    dashboards:
+      enabled: true
+      searchNamespace: fleetsentinel
+    datasources:
+      defaultDatasourceScrapeInterval: 5s
+prometheus:
+  prometheusSpec:
+    scrapeInterval: 5s
+    evaluationInterval: 5s
+    retention: 1d
+    resources:
+      requests: {memory: 96Mi}
+

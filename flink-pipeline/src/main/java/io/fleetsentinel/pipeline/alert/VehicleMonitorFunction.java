@@ -15,6 +15,7 @@ public final class VehicleMonitorFunction extends KeyedProcessFunction<String, D
     private final long stopAfterMs;
     private final long staleAfterMs;
     private transient ValueState<State> state;
+    private transient AlertMetrics flow;
     private transient Counter invalid;
     private transient Counter late;
     private transient Counter emitted;
@@ -43,13 +44,14 @@ public final class VehicleMonitorFunction extends KeyedProcessFunction<String, D
     @Override public void open(OpenContext context) {
         state = getRuntimeContext().getState(new ValueStateDescriptor<>("vehicle-monitor-v1", State.class));
         var metrics = getRuntimeContext().getMetricGroup().addGroup("vehicle_monitor");
+        flow = new AlertMetrics(getRuntimeContext().getMetricGroup());
         invalid = metrics.counter("invalid");
         late = metrics.counter("late");
         emitted = metrics.counter("alerts");
     }
 
     @Override public void processElement(Decoded value, Context ctx, Collector<AlertEvent> out) throws Exception {
-        if (!value.isVehicleMonitor() || !value.liveAt(ctx.timerService().currentProcessingTime())) return;
+        if (!value.isVehicleMonitor() || flow.skip(value, ctx.timerService().currentProcessingTime())) return;
         Double speed = value.signalNumber("speed_mps");
         Double active = value.signalNumber("mission_active");
         Double planned = value.signalNumber("planned_stop");
@@ -64,7 +66,7 @@ public final class VehicleMonitorFunction extends KeyedProcessFunction<String, D
         State s = state.value();
         long eventTime = value.eventTimeMillis();
         // A new UUID is not a generation number. Older event times never reset live state.
-        if (s != null && eventTime <= s.eventTime) { late.inc(); return; }
+        if (s != null && eventTime <= s.eventTime) { late.inc(); flow.outOfOrder(); return; }
         long now = ctx.timerService().currentProcessingTime();
         if (s == null) s = new State();
         if (s.deadline > 0) ctx.timerService().deleteProcessingTimeTimer(s.deadline);
@@ -132,6 +134,7 @@ public final class VehicleMonitorFunction extends KeyedProcessFunction<String, D
                 type, severity, vehicle, s.boot, s.seq, s.eventTime, detected,
                 null, null, null, message));
         emitted.inc();
+        flow.transition(type);
     }
 
     private static boolean bool(Double value) { return value != null && (value == 0 || value == 1); }

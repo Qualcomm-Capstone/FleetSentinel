@@ -1,13 +1,12 @@
 package io.fleetsentinel.pipeline.alert;
 
+import io.fleetsentinel.gateway.proto.VehicleSignal;
 import io.fleetsentinel.pipeline.source.TelemetryRecordMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import io.fleetsentinel.pipeline.model.Decoded;
 import io.fleetsentinel.pipeline.model.Envelope;
 import java.util.Map;
-import org.apache.avro.Schema;
-import org.apache.avro.generic.GenericData;
 import org.apache.flink.api.common.typeinfo.Types;
 import org.apache.flink.streaming.api.operators.KeyedProcessOperator;
 import org.apache.flink.streaming.runtime.streamrecord.StreamRecord;
@@ -105,14 +104,12 @@ class VehicleMonitorFunctionTest {
 
     private static Decoded snapshot(String vehicle, long seq, long time, double speed,
                                     double planned, double health) throws Exception {
-        try (var input = VehicleMonitorFunctionTest.class.getResourceAsStream("/schemas/vehicle-signal.avsc")) {
-            var record = new GenericData.Record(new Schema.Parser().parse(input));
-            record.put("scene_id", "test"); record.put("channel", "fleet_status");
-            record.put("sensor_time", time * 1_000); record.put("log_time", time * 1_000);
-            record.put("values_num", Map.of("speed_mps", speed, "mission_active", 1.0,
-                    "planned_stop", planned, "sensor_healthy", health));
-            record.put("values_vec", Map.of()); record.put("values_str", Map.of("mission_id", "mission-1"));
-            return TelemetryRecordMapper.signal(new Envelope(vehicle, "boot-1", seq, "signal", new byte[0], "test"), record, null, null);
-        }
+        var record = VehicleSignal.newBuilder().setSceneId("test").setChannel("fleet_status")
+                .setSensorTime(time * 1000).setLogTime(time * 1000)
+                .putAllValuesNum(Map.of("speed_mps", speed, "mission_active", 1.0,
+                        "planned_stop", planned, "sensor_healthy", health))
+                .putValuesStr("mission_id", "mission-1").build();
+        var envelope = new Envelope(vehicle, "boot-1", seq, "signal", new byte[0], "test");
+        return TelemetryRecordMapper.signal(envelope, record, null, null);
     }
 }

@@ -1,0 +1,23 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: flink
+  labels: {release: fleet}
+spec:
+  selector:
+    matchLabels: {app: flink}
+  podMetricsEndpoints:
+    - port: metrics
+      interval: 5s
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: validation
+  labels: {release: fleet}
+spec:
+  selector:
+    matchLabels: {app: flink-validation}
+  podMetricsEndpoints:
+    - port: metrics
+      interval: 5s

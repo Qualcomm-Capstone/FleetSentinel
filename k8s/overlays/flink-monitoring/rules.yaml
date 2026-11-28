@@ -1,0 +1,72 @@
+{
+  "apiVersion": "monitoring.coreos.com/v1",
+  "kind": "PrometheusRule",
+  "metadata": {
+    "name": "flink",
+    "labels": {
+      "release": "fleet"
+    }
+  },
+  "spec": {
+    "groups": [
+      {
+        "name": "flink",
+        "interval": "5s",
+        "rules": [
+          {
+            "record": "fs_flink_source_records_total",
+            "expr": "flink_taskmanager_job_task_operator_numRecordsOut{operator_name=~\"Source:_kafka_(alert|storage)_input\"}"
+          },
+          {
+            "record": "fs_flink_source_pending_records",
+            "expr": "flink_taskmanager_job_task_operator_pendingRecords{operator_name=~\"Source:_kafka_(alert|storage)_input\"}"
+          },
+          {
+            "record": "fs_flink_task_busy_ms_per_second",
+            "expr": "flink_taskmanager_job_task_busyTimeMsPerSecond"
+          },
+          {
+            "record": "fs_flink_task_backpressured_ms_per_second",
+            "expr": "flink_taskmanager_job_task_backPressuredTimeMsPerSecond"
+          },
+          {
+            "record": "fs_flink_checkpoint_duration_seconds",
+            "expr": "flink_jobmanager_job_lastCheckpointDuration / 1000"
+          },
+          {
+            "record": "fs_flink_checkpoint_failures_total",
+            "expr": "flink_jobmanager_job_numberOfFailedCheckpoints"
+          },
+          {
+            "record": "fs_flink_clickhouse_rows_total",
+            "expr": "flink_taskmanager_job_task_operator_insert_reason_rows"
+          },
+          {
+            "record": "fs_flink_clickhouse_calls_total",
+            "expr": "flink_taskmanager_job_task_operator_insert_reason_calls"
+          },
+          {
+            "record": "fs_flink_clickhouse_seconds_total",
+            "expr": "flink_taskmanager_job_task_operator_insert_reason_nanos / 1e9"
+          },
+          {
+            "record": "fs_flink_clickhouse_errors_total",
+            "expr": "flink_taskmanager_job_task_operator_insert_reason_errors"
+          },
+          {
+            "record": "fs_flink_state_transitions_total",
+            "expr": "flink_taskmanager_job_task_operator_flow_type_transitions"
+          },
+          {
+            "record": "fs_flink_skipped_total",
+            "expr": "flink_taskmanager_job_task_operator_flow_reason_skipped"
+          },
+          {
+            "record": "fs_flink_dlq_total",
+            "expr": "flink_taskmanager_job_task_operator_decode_reason_dlq{job_name=\"fleetsentinel_storage\"}"
+          }
+        ]
+      }
+    ]
+  }
+}

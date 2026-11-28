@@ -10,11 +10,10 @@ metadata:
 data:
   FLINK_PROPERTIES: |
     jobmanager.rpc.address: flink-jobmanager
-    state.backend.type: rocksdb
+    state.backend.type: hashmap
     # 버킷 루트를 쓰면 Flink 가 거절한다 — 하위 경로여야 한다.
     state.checkpoints.dir: s3://checkpoints/flink
     state.savepoints.dir: s3://checkpoints/savepoints
-    state.backend.incremental: true
     s3.endpoint: http://minio:9000
     s3.path.style.access: true
     execution.checkpointing.interval: 10s

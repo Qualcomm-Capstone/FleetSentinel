@@ -1,5 +1,6 @@
 package io.fleetsentinel.pipeline.alert;
 
+import io.fleetsentinel.gateway.proto.VehicleSignal;
 import io.fleetsentinel.pipeline.source.TelemetryRecordMapper;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -9,8 +10,6 @@ import io.fleetsentinel.pipeline.model.Decoded;
 import io.fleetsentinel.pipeline.model.Envelope;
 import java.util.List;
 import java.util.Map;
-import org.apache.avro.Schema;
-import org.apache.avro.generic.GenericData;
 import org.apache.flink.api.common.typeinfo.Types;
 import org.apache.flink.streaming.api.operators.KeyedProcessOperator;
 import org.apache.flink.streaming.runtime.streamrecord.StreamRecord;
@@ -19,7 +18,6 @@ import org.junit.jupiter.api.Test;
 
 class OddBoundaryFunctionTest {
 
-    private static final Schema SIGNAL_SCHEMA = loadSchema();
 
     @Test
     void emitsOneExitThenSustainedAndRecovery() throws Exception {
@@ -83,26 +81,10 @@ class OddBoundaryFunctionTest {
     }
 
     private static Decoded pose(long seq, long eventTimeMs, double latitude, double longitude) {
-        var record = new GenericData.Record(SIGNAL_SCHEMA);
-        record.put("scene_id", "scene-1");
-        record.put("channel", "ego_pose");
-        record.put("sensor_time", eventTimeMs * 1_000);
-        record.put("log_time", eventTimeMs * 1_000);
-        record.put("values_num", Map.of());
-        record.put("values_vec", Map.of());
-        record.put("values_str", Map.of("location", "test-map"));
+        var record = VehicleSignal.newBuilder().setSceneId("scene-1").setChannel("ego_pose")
+                .setSensorTime(eventTimeMs * 1000).setLogTime(eventTimeMs * 1000)
+                .putValuesStr("location", "test-map").build();
         var envelope = new Envelope("vehicle-1", "boot-1", seq, "signal", new byte[0], "test");
         return TelemetryRecordMapper.signal(envelope, record, latitude, longitude);
-    }
-
-    private static Schema loadSchema() {
-        try (var input = OddBoundaryFunctionTest.class.getResourceAsStream("/schemas/vehicle-signal.avsc")) {
-            if (input == null) {
-                throw new IllegalStateException("vehicle-signal.avsc를 찾지 못했다");
-            }
-            return new Schema.Parser().parse(input);
-        } catch (java.io.IOException e) {
-            throw new IllegalStateException(e);
-        }
     }
 }

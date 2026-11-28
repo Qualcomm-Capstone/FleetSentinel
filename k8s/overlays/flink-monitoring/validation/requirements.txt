@@ -1,0 +1,2 @@
+confluent-kafka==2.15.0
+protobuf==7.35.1
