@@ -1,0 +1,452 @@
+{
+  "uid": "fleet-live-recovery",
+  "title": "Playback recovery",
+  "schemaVersion": 41,
+  "version": 1,
+  "timezone": "browser",
+  "refresh": "5s",
+  "tags": [
+    "streaming",
+    "validation"
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "type": "state-timeline",
+      "title": "Network condition",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "live-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 3
+      },
+      "targets": [
+        {
+          "expr": "fleet_live_phase{run=~\"$run\"}",
+          "legendFormat": "link",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "live-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 0,
+            "fillOpacity": 80,
+            "spanNulls": false
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "text": "Setup",
+                  "color": "gray"
+                },
+                "1": {
+                  "text": "Baseline",
+                  "color": "green"
+                },
+                "2": {
+                  "text": "700 kbit/s \u00b7 50 \u00b1 10 ms \u00b7 1% loss",
+                  "color": "orange"
+                },
+                "3": {
+                  "text": "Restored",
+                  "color": "blue"
+                }
+              }
+            }
+          ]
+        },
+        "overrides": []
+      },
+      "options": {
+        "showValue": "always",
+        "alignValue": "center",
+        "mergeValues": true,
+        "rowHeight": 0.9,
+        "legend": {
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Displayed-frame age",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "live-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 3,
+        "w": 12,
+        "h": 6
+      },
+      "targets": [
+        {
+          "expr": "fleet_live_picture_age_seconds{run=~\"$run\"}",
+          "legendFormat": "{{viewer}}",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "live-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 5,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto",
+            "thresholdsStyle": {
+              "mode": "line"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Received RTP payload rate",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "live-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 3,
+        "w": 12,
+        "h": 6
+      },
+      "targets": [
+        {
+          "expr": "fleet_live_receive_bps{run=~\"$run\"}",
+          "legendFormat": "{{viewer}}",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "live-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bps",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 5,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Encode / decode / jitter buffer per frame",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "live-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 12,
+        "h": 6
+      },
+      "targets": [
+        {
+          "expr": "rate(fleet_live_encode_seconds_total{run=~\"$run\"}[3s])/rate(fleet_live_encode_calls_total{run=~\"$run\"}[3s])*1000",
+          "legendFormat": "{{camera}} encode",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "live-prometheus"
+          }
+        },
+        {
+          "expr": "fleet_live_decode_ms{run=~\"$run\"}",
+          "legendFormat": "{{viewer}} decode",
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "live-prometheus"
+          }
+        },
+        {
+          "expr": "fleet_live_jitter_buffer_ms{run=~\"$run\"}",
+          "legendFormat": "{{viewer}} jitter buffer",
+          "refId": "C",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "live-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 5,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Receiver connection generation",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "live-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 9,
+        "w": 12,
+        "h": 6
+      },
+      "targets": [
+        {
+          "expr": "fleet_live_peer{run=~\"$run\"}",
+          "legendFormat": "{{viewer}}",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "live-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 5,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Sender RTT",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "live-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 15,
+        "w": 12,
+        "h": 6
+      },
+      "targets": [
+        {
+          "expr": "fleet_live_rtcp_rtt_ms{run=~\"$run\"}",
+          "legendFormat": "{{camera}}",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "live-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ms",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 5,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Shaping queue length / drops",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "live-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 15,
+        "w": 12,
+        "h": 6
+      },
+      "targets": [
+        {
+          "expr": "fleet_live_qdisc_qlen{run=~\"$run\"}",
+          "legendFormat": "queued packets",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "live-prometheus"
+          }
+        },
+        {
+          "expr": "fleet_live_qdisc_drops{run=~\"$run\"}",
+          "legendFormat": "dropped packets",
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "live-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 5,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
+    }
+  ],
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "run",
+        "label": "Run",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "live-prometheus"
+        },
+        "query": "label_values(fleet_live_phase, run)",
+        "refresh": 1,
+        "multi": false,
+        "includeAll": false
+      }
+    ]
+  }
+}

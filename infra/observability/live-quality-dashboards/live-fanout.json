@@ -1,0 +1,212 @@
+{
+  "uid": "fleet-live-fanout",
+  "title": "Camera stream sharing",
+  "schemaVersion": 41,
+  "version": 1,
+  "timezone": "browser",
+  "refresh": "5s",
+  "tags": [
+    "streaming",
+    "validation"
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Viewers and vehicle publishers",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "live-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 4
+      },
+      "targets": [
+        {
+          "expr": "fleet_fanout_viewers{run=~\"$run\"}",
+          "legendFormat": "viewers",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "live-prometheus"
+          }
+        },
+        {
+          "expr": "fleet_fanout_publishers{run=~\"$run\"}",
+          "legendFormat": "vehicle publishers",
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "live-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 5,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Vehicle actual RTP send / encoder target",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "live-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "expr": "rate(fleet_fanout_edge_bytes_total{run=~\"$run\"}[5s])*8",
+          "legendFormat": "vehicle actual RTP",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "live-prometheus"
+          }
+        },
+        {
+          "expr": "fleet_fanout_target_bps{run=~\"$run\"}",
+          "legendFormat": "encoder target",
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "live-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bps",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 5,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "MediaMTX ingress / egress",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "live-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 4,
+        "w": 12,
+        "h": 7
+      },
+      "targets": [
+        {
+          "expr": "rate(fleet_fanout_relay_in_bytes_total{run=~\"$run\"}[5s])*8",
+          "legendFormat": "from vehicle",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "live-prometheus"
+          }
+        },
+        {
+          "expr": "rate(fleet_fanout_relay_out_bytes_total{run=~\"$run\"}[5s])*8",
+          "legendFormat": "to viewers",
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "live-prometheus"
+          }
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bps",
+          "custom": {
+            "drawStyle": "line",
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "fillOpacity": 5,
+            "showPoints": "never",
+            "spanNulls": false,
+            "axisPlacement": "auto"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "tooltip": {
+          "mode": "multi"
+        },
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
+    }
+  ],
+  "time": {
+    "from": "now-15m",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "run",
+        "label": "Run",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "live-prometheus"
+        },
+        "query": "label_values(fleet_fanout_viewers, run)",
+        "refresh": 1,
+        "multi": false,
+        "includeAll": false
+      }
+    ]
+  }
+}

@@ -30,6 +30,11 @@ nuscenes-record: ## nuScenes 개별 센서 이벤트 → 차량 영속 저장 (�
 nuscenes-replay: ## nuScenes 개별 이벤트 → 영속화 → 정책별 MQTT/HTTPS 전송 (인증서 인자 필요)
 	PYTHONPATH=exploration exploration/.venv/bin/python exploration/scripts/replay_nuscenes.py $(NUSCENES_ARGS)
 
+nuscenes-pipeline-test: flink-build ## 실제 scene-0535 → 10초 배치/관제 전환 → Docker 서버 저장값 전수 대조 (Flink 8081 필요)
+	bash scripts/build-validation-minio.sh
+	$(GRADLE) :gateway:bootJar
+	RUN_NUSCENES_PIPELINE=1 PYTHONPATH=exploration exploration/.venv/bin/python -m pytest -q -s exploration/tests/test_nuscenes_pipeline_live.py
+
 FLEET_ARGS ?=
 WEBOTS_ARGS ?=
 WEBOTS_STATE ?= data/webots-edge
@@ -49,13 +54,54 @@ WEBOTS_EXPORT_ARGS ?= --state-dir data/webots-edge --out data/webots-nuscenes
 webots-export: ## Webots MCAP → nuScenes devkit 카메라/LiDAR 부분집합 (없는 값 합성 안 함)
 	PYTHONPATH=exploration exploration/.venv/bin/python exploration/scripts/export_webots_nuscenes.py $(WEBOTS_EXPORT_ARGS)
 
+webots-export-live-test: ## 실제 Webots → devkit → 기존 MCAP 변환/Rerun 전체 검증
+	RUN_WEBOTS_EXPORT_INTEGRATION=1 PYTHONPATH=exploration exploration/.venv/bin/python -m pytest -q -s exploration/tests/test_webots_export_live.py
+
+.PHONY: webots-pipeline-test webots-pipeline-up webots-pipeline-down
+webots-pipeline-up: ## 검증용 최소 Flink 클러스터 시작 (8081 사용)
+	COMPOSE_DISABLE_ENV_FILE=1 docker compose --env-file /dev/null -f infra/webots-validation-compose.yml up -d --wait
+
+webots-pipeline-down: ## 검증용 Flink 클러스터와 임시 체크포인트 정리
+	COMPOSE_DISABLE_ENV_FILE=1 docker compose --env-file /dev/null -f infra/webots-validation-compose.yml down -v
+
+webots-pipeline-test: flink-test flink-build ## 실제 Webots 기록 → mTLS MQTT → Kafka → Flink → ClickHouse 검증
+	PYTHONPATH=exploration exploration/.venv/bin/python -m pytest -q exploration/tests/test_pipeline_cleanup.py exploration/tests/test_pipeline_values.py
+	RUN_WEBOTS_PIPELINE_INTEGRATION=1 PYTHONPATH=exploration exploration/.venv/bin/python -m pytest -q -s exploration/tests/test_webots_pipeline_live.py
+
+.PHONY: webots-raw-pipeline-test
+webots-raw-pipeline-test: flink-test flink-build ## 실제 Webots 신호 + 원본 MCAP HTTPS 업로드·참조 종단 검증
+	bash scripts/build-validation-minio.sh
+	$(GRADLE) :gateway:bootJar
+	PYTHONPATH=exploration exploration/.venv/bin/python -m pytest -q exploration/tests/test_clip_upload.py exploration/tests/test_pipeline_cleanup.py exploration/tests/test_pipeline_values.py
+	RUN_WEBOTS_PIPELINE_INTEGRATION=1 RUN_WEBOTS_RAW_UPLOAD=1 PYTHONPATH=exploration exploration/.venv/bin/python -m pytest -q -s exploration/tests/test_webots_pipeline_live.py
+
+WEBOTS_LOAD_VEHICLES ?= 4
+WEBOTS_LOAD_CLONE_SPOOL ?= 0
+WEBOTS_LOAD_WORKER_POLL_MS ?= 500
+WEBOTS_LOAD_TLS_MEMORY_MIB ?= 64
+.PHONY: webots-fleet-load-test
+webots-fleet-load-test: flink-test flink-build ## 동시 차량 신호 + 원본 업로드 부하·지연·무결성 측정 (2~64대)
+	bash scripts/build-validation-minio.sh
+	$(GRADLE) :gateway:bootJar
+	RUN_WEBOTS_PIPELINE_INTEGRATION=1 WEBOTS_LOAD_VEHICLES=$(WEBOTS_LOAD_VEHICLES) WEBOTS_LOAD_CLONE_SPOOL=$(WEBOTS_LOAD_CLONE_SPOOL) WEBOTS_LOAD_WORKER_POLL_MS=$(WEBOTS_LOAD_WORKER_POLL_MS) WEBOTS_LOAD_TLS_MEMORY_MIB=$(WEBOTS_LOAD_TLS_MEMORY_MIB) PYTHONPATH=exploration exploration/.venv/bin/python -m pytest -q -s exploration/tests/test_webots_pipeline_live.py
+
+webots-live-test: ## 실제 Webots → 격리 MQTT/Kafka/ACK + MCAP 독립 재생 검증
+	RUN_WEBOTS_INTEGRATION=1 PYTHONPATH=exploration exploration/.venv/bin/python -m pytest -q -s exploration/tests/test_webots_live.py
+
+webots-native-test: ## Docker 없이 실제 12센서 출력·시간 간격·MCAP 재생 검증
+	RUN_WEBOTS_NATIVE=1 PYTHONPATH=exploration exploration/.venv/bin/python -m pytest -q -s exploration/tests/test_webots_live.py -k without_docker
+
 # Webots is the supported local simulator.
 .PHONY: simulator-demo simulator-ingest simulator-test simulator-viewer simulator-live
 simulator-demo: webots-demo ## 기본 Webots nuScenes 센서 구성으로 실제 데이터 생성
 simulator-ingest: webots-ingest ## 기본 Webots 신호를 MQTT로 수집
-simulator-test: webots-test ## Webots 단위 검증 및 실제 12센서/MCAP 검증
+simulator-test: webots-test webots-native-test ## Webots 단위 검증 및 실제 12센서/MCAP 검증
 simulator-viewer: ## 완료한 Webots MCAP를 브라우저 재생용으로 준비
 	PYTHONPATH=exploration exploration/.venv/bin/python exploration/scripts/prepare_webots_viewer.py --state-dir $(WEBOTS_STATE)
+simulator-live: ## Webots 카메라 → MediaMTX 라이브·원본 저장 데모 (Node 22.12+)
+	PYTHONPATH=exploration exploration/.venv/bin/python exploration/scripts/live_demo.py --node $(NODE)
+
+.PHONY: fleet-plan fleet-replay
 fleet-plan: ## nuScenes 다중 차량 장면·시점 배정 확인 (연결/DB 생성 없음)
 	PYTHONPATH=exploration exploration/.venv/bin/python exploration/scripts/replay_fleet.py --policy exploration/fleet-policy.example.json $(FLEET_ARGS) --dry-run
 
@@ -201,3 +247,36 @@ ship-impersonate: ## 사칭 시도 — PERMISSION_DENIED로 끊겨야 정상 (SD
 	  | tee /dev/stderr | grep -q "PERMISSION_DENIED" \
 	  && echo "✅ 사칭이 차단됐다" \
 	  || { echo "❌ 사칭이 통과했다 — 신원 바인딩이 깨졌다"; exit 1; }
+.PHONY: live-camera-test live-camera-unit
+live-camera-unit: ## 라이브 세션·키프레임·원본 업로드 우선순위 검증
+	PYTHONPATH=exploration exploration/.venv/bin/python -m pytest -q exploration/tests/test_live_sessions.py exploration/tests/test_live_control.py exploration/tests/test_live_media.py exploration/tests/test_live_codec.py exploration/tests/test_live_rate.py exploration/tests/test_live_priority.py exploration/tests/test_raw_exports.py exploration/tests/test_incident_budget.py exploration/tests/test_live_recording_recovery.py
+
+live-camera-test: ## 실제 nuScenes → MQTT → WebRTC → 독립 Chrome 두 개 재생 검증
+	RUN_LIVE_MEDIA=1 PYTHONPATH=exploration exploration/.venv/bin/python -m pytest -q --tb=short exploration/tests/test_live_media_integration.py
+
+.PHONY: live-camera-archive-test
+live-camera-archive-test: ## 라이브 구간 저장 → HTTPS 원본·서버 체크섬·Kafka 참조까지 검증
+	$(GRADLE) :gateway:bootJar
+	RUN_LIVE_MEDIA=1 RUN_LIVE_ARCHIVE=1 PYTHONPATH=exploration exploration/.venv/bin/python -m pytest -q --tb=short exploration/tests/test_live_media_integration.py -k reaches_object
+
+.PHONY: live-camera-network-test live-camera-soak-test
+live-camera-network-test: ## 격리된 회선 제한·미디어 단절·30초 요청 만료 검증
+	docker build -t fleet-live-network-test - < infra/live-network-test.Dockerfile
+	RUN_LIVE_MEDIA=1 RUN_LIVE_BANDWIDTH=1 RUN_LIVE_OUTAGE=1 RUN_LIVE_TIMEOUT=1 RUN_LIVE_REVOKE=1 PYTHONPATH=exploration exploration/.venv/bin/python -m pytest -q --tb=short exploration/tests/test_live_media_integration.py -k 'limited_vehicle_uplink or media_outage or offline_start or server_revokes'
+
+live-camera-soak-test: ## 합성 카메라 두 개로 실제 5분 연속 시청 검증
+	RUN_LIVE_MEDIA=1 RUN_LIVE_SOAK=1 PYTHONPATH=exploration exploration/.venv/bin/python -m pytest -q --tb=short exploration/tests/test_live_media_integration.py -k five_minutes
+
+.PHONY: live-camera-retry-test
+live-camera-retry-test: ## 구간 추출 실패 후 관제 화면에서 보호된 원본 재시도 검증
+	RUN_LIVE_MEDIA=1 RUN_LIVE_RETRY=1 PYTHONPATH=exploration exploration/.venv/bin/python -m pytest -q --tb=short exploration/tests/test_live_media_integration.py -k failed_export_retries
+
+.PHONY: live-camera-capacity-test
+live-camera-capacity-test: ## 사건 공간 부족·평시 녹화 유지·수동 재요청의 서버 저장 검증
+	$(GRADLE) :gateway:bootJar
+	RUN_LIVE_MEDIA=1 RUN_LIVE_CAPACITY=1 PYTHONPATH=exploration exploration/.venv/bin/python -m pytest -q --tb=short exploration/tests/test_live_media_integration.py -k incident_capacity
+
+.PHONY: live-camera-review-test
+live-camera-review-test: ## 리뷰 회귀: 실제 재생 재개·역순 카메라 요청·서버 저장·용량 거절
+	$(GRADLE) :gateway:bootJar
+	RUN_LIVE_MEDIA=1 RUN_LIVE_REVIEW=1 RUN_LIVE_ARCHIVE=1 RUN_LIVE_CAPACITY=1 PYTHONPATH=exploration exploration/.venv/bin/python -m pytest -q --tb=short exploration/tests/test_live_media_integration.py -k 'review_fixes or reaches_object or incident_capacity'

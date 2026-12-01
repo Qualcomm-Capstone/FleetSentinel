@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """Restart only fleet-taskmanager; verify real checkpoint recovery and sensor transition state."""
-from io import BytesIO
 import argparse
 import json
 from pathlib import Path
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
 import urllib.parse
 import uuid
 from confluent_kafka import Producer
-from fastavro import schemaless_writer
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "exploration"))
+from fleetsentinel_ingest.telemetry_codec import encode_signal, protobuf_bytes
+
 
 
 def get(path): return json.load(urllib.request.urlopen('http://localhost:8081'+path, timeout=10))
@@ -30,7 +33,6 @@ def main():
         raise RuntimeError(f'expected exactly one running alert job, got {jobs}')
     job = jobs[0]
     run='recovery-'+uuid.uuid4().hex[:8]
-    schema=json.loads(Path('schemas/vehicle-signal.avsc').read_text())
     producer=Producer({'bootstrap.servers':'localhost:29092','acks':'all','broker.address.family':'v4'})
     events=[]
     def listen():
@@ -46,9 +48,9 @@ def main():
         rec=dict(scene_id='synthetic-recovery',channel='fleet_status',sensor_time=ts,log_time=ts,
                  values_num=dict(speed_mps=3.0,mission_active=1.0,planned_stop=0.0,sensor_healthy=healthy),
                  values_vec={},values_str=dict(mission_id='recovery-mission'))
-        b=BytesIO();schemaless_writer(b,schema,rec)
-        producer.produce('telemetry.records',key=run,value=b.getvalue(),headers=[('vehicle_id',run),
-                         ('boot_id',run),('seq',str(seq)),('kind','RECORD_KIND_SIGNAL')])
+        payload = protobuf_bytes(encode_signal(rec))
+        producer.produce('telemetry.records',key=run,value=payload,headers=[('vehicle_id',run),
+                         ('boot_id',run),('seq',str(seq)),('kind', 'RECORD_KIND_SIGNAL'), ('payload_format', 'protobuf-v1')])
         assert producer.flush(10)==0
     send(1,0.0)
     deadline=time.monotonic()+30

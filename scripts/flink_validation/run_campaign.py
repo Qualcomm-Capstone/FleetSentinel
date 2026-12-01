@@ -13,7 +13,6 @@ import argparse
 from collections import Counter
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from io import BytesIO
 import json
 import math
 from pathlib import Path
@@ -27,12 +26,12 @@ import urllib.parse
 import uuid
 
 from confluent_kafka import Producer
-from fastavro import schemaless_writer
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "exploration"))
 sys.path.insert(0, str(ROOT / "exploration" / "scripts"))
 
+from fleetsentinel_ingest.telemetry_codec import encode_signal, protobuf_bytes
 from fleetsentinel_ingest.nuscenes_source import extract_native_signals  # noqa: E402
 from ship_to_gateway import _signal_row  # noqa: E402
 from nuscenes.nuscenes import NuScenes  # noqa: E402
@@ -130,7 +129,7 @@ def get_json_request(request: urllib.request.Request) -> dict:
 
 def compose(*args: str, check: bool = True) -> subprocess.CompletedProcess:
     return subprocess.run(
-        ["docker", "compose", "-f", str(ROOT / "infra/docker-compose.yml"), *args],
+        ["docker", "compose", "--env-file", "/dev/null", "-f", str(ROOT / "infra/docker-compose.yml"), *args],
         cwd=ROOT,
         check=check,
         text=True,
@@ -140,25 +139,22 @@ def compose(*args: str, check: bool = True) -> subprocess.CompletedProcess:
 
 
 def inspect_containers(names: list[str]) -> dict[str, dict]:
+    template = ('{"name":{{json .Name}},"status":{{json .State.Status}},'
+                '"running":{{.State.Running}},"oomKilled":{{.State.OOMKilled}},'
+                '"restartCount":{{.RestartCount}},"startedAt":{{json .State.StartedAt}}}')
     process = subprocess.run(
-        ["docker", "inspect", *names],
+        ["docker", "inspect", "--format", template, *names],
         cwd=ROOT,
         check=True,
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
     )
-    inspected = json.loads(process.stdout)
-    return {
-        item["Name"].lstrip("/"): {
-            "status": item["State"]["Status"],
-            "running": item["State"]["Running"],
-            "oomKilled": item["State"]["OOMKilled"],
-            "restartCount": item["RestartCount"],
-            "startedAt": item["State"]["StartedAt"],
-        }
-        for item in inspected
-    }
+    containers = {}
+    for line in process.stdout.splitlines():
+        state = json.loads(line)
+        containers[state.pop("name").lstrip("/")] = state
+    return containers
 
 
 def consumer_group_lag(group: str) -> int:
@@ -185,28 +181,27 @@ def consumer_group_lag(group: str) -> int:
     return sum(lags)
 
 
-def prometheus_range(query: str, start_ms: int, end_ms: int, step_seconds: float) -> dict:
-    params = urllib.parse.urlencode(
-        {
-            "query": query,
-            "start": f"{start_ms / 1000:.3f}",
-            "end": f"{end_ms / 1000:.3f}",
-            "step": step_seconds,
-        }
-    )
-    response = get_json(f"http://127.0.0.1:19098/api/v1/query_range?{params}")
+def prometheus_range(query: str, start_ms: int, end_ms: int) -> dict:
+    # A range selector returns stored scrape timestamps. A stepped instant
+    # selector can repeat the last good sample throughout a collection gap.
+    params = urllib.parse.urlencode({"query": f"{query}[{end_ms-start_ms}ms]",
+                                     "time": f"{end_ms / 1000:.3f}"})
+    response = get_json(f"http://127.0.0.1:19098/api/v1/query?{params}")
     series = response["data"]["result"]
-    values = [point for item in series for point in item.get("values", [])]
-    timestamps = sorted(float(point[0]) for point in values)
-    numeric = [float(point[1]) for point in values]
-    max_gap_ms = max(
-        ((right - left) * 1000 for left, right in zip(timestamps, timestamps[1:])),
-        default=0.0,
-    )
+    numeric = []
+    max_gap_ms = 0
+    for item in series:
+        previous = start_ms
+        for stamp, value in item["values"]:
+            current = round(float(stamp) * 1000)
+            max_gap_ms = max(max_gap_ms, current - previous)
+            previous = current
+            numeric.append(float(value))
+        max_gap_ms = max(max_gap_ms, end_ms - previous)
     return {
         "query": query,
         "series": len(series),
-        "samples": len(values),
+        "samples": len(numeric),
         "min": min(numeric) if numeric else None,
         "max": max(numeric) if numeric else None,
         "maxGapMs": max_gap_ms,
@@ -353,7 +348,6 @@ def run_load(
 ) -> dict:
     run = f"{label}-{uuid.uuid4().hex[:8]}"
     vehicle = run
-    schema = json.loads((ROOT / "schemas/vehicle-signal.avsc").read_text())
     rows = templates(run)
     producer = Producer(
         {
@@ -412,10 +406,13 @@ def run_load(
         "unpaused": False,
     }
 
+    stop_fault = threading.Event()
+
     def inject_fault() -> None:
         """Inject the sink outage without blocking the open-loop producer clock."""
         assert fault_at_seconds is not None
-        time.sleep(max(0.0, began_mono + fault_at_seconds - time.monotonic()))
+        if stop_fault.wait(max(0.0, began_mono + fault_at_seconds - time.monotonic())):
+            return
         try:
             compose("pause", "clickhouse")
             fault_state["faulted"] = True
@@ -423,22 +420,20 @@ def run_load(
             with METRICS.lock:
                 METRICS.phase = "sink-outage"
                 METRICS.fault_active = 1
-            time.sleep(fault_seconds)
-            compose("unpause", "clickhouse")
-            fault_state["unpaused"] = True
-            fault_state["ended_ms"] = now_ms()
-            with METRICS.lock:
-                METRICS.phase = "recovery-drain"
-                METRICS.fault_active = 0
+            stop_fault.wait(fault_seconds)
         except Exception as error:
             errors.append(f"fault injection: {error}")
         finally:
-            if fault_state["faulted"] and not fault_state["unpaused"]:
-                compose("unpause", "clickhouse", check=False)
-                fault_state["unpaused"] = True
-                fault_state["ended_ms"] = now_ms()
-                with METRICS.lock:
-                    METRICS.fault_active = 0
+            if fault_state["faulted"]:
+                restored = compose("unpause", "clickhouse", check=False)
+                if restored.returncode == 0:
+                    fault_state["unpaused"] = True
+                    fault_state["ended_ms"] = now_ms()
+                    with METRICS.lock:
+                        METRICS.phase = "recovery-drain"
+                        METRICS.fault_active = 0
+                else:
+                    errors.append("failed to unpause ClickHouse")
 
     fault_thread = None
     if fault_at_seconds is not None:
@@ -468,7 +463,7 @@ def run_load(
             record["log_time"] = timestamp_ms * 1000
             # A real nuScenes signal remains the dominant load. Twice per second a
             # synthetic fleet-status record exercises the alert path under load.
-            if index % max(1, rate // 2) == 0:
+            if index % rate in (0, rate // 2):
                 record = {
                     "scene_id": "synthetic-monitor-under-load",
                     "channel": "fleet_status",
@@ -483,18 +478,18 @@ def run_load(
                     "values_vec": {},
                     "values_str": {"mission_id": "validation"},
                 }
-            buf = BytesIO()
-            schemaless_writer(buf, schema, record)
+            payload = protobuf_bytes(encode_signal(record))
             try:
                 producer.produce(
                     topic,
                     key=vehicle,
-                    value=buf.getvalue(),
+                    value=payload,
                     headers=[
                         ("vehicle_id", vehicle),
                         ("boot_id", run),
                         ("seq", str(index)),
                         ("kind", "RECORD_KIND_SIGNAL"),
+                        ("payload_format", "protobuf-v1"),
                     ],
                     on_delivery=delivery,
                 )
@@ -507,9 +502,10 @@ def run_load(
                 METRICS.sent = sent
     finally:
         if fault_thread is not None:
-            fault_thread.join(timeout=fault_seconds + 30)
+            stop_fault.set()
+            fault_thread.join()
         if fault_state["faulted"] and not fault_state["unpaused"]:
-            compose("unpause", "clickhouse", check=False)
+            compose("unpause", "clickhouse")
             fault_state["unpaused"] = True
             fault_state["ended_ms"] = now_ms()
             with METRICS.lock:
@@ -544,7 +540,7 @@ def run_load(
     ]
     p95 = percentile(latencies, 0.95)
     max_lag = METRICS.max_schedule_lag_ms
-    expected_alerts = len(range(warmup_seconds, total_seconds, 5))
+    expected_alerts = sum(t >= warmup_seconds for t in range(0, total_seconds, 5))
     event_ids = [e["eventId"] for e in alerts.events]
     valid = not errors and not alerts.errors and max_lag <= 100 and sent == total
     passed = (
@@ -609,6 +605,11 @@ def main() -> None:
     parser.add_argument("--api-url", default="http://127.0.0.1:8080")
     parser.add_argument("--topic", default="telemetry.records")
     args = parser.parse_args()
+    if args.rate < 2 or args.steady_seconds <= 0 or min(args.warmup_seconds, args.fault_warmup_seconds) < 0:
+        parser.error("use at least two records/s, a positive measurement duration and nonnegative warmup")
+    if not args.skip_fault and (args.fault_at_seconds < 0 or args.fault_seconds <= 0
+            or args.fault_at_seconds + args.fault_seconds >= args.fault_measure_seconds):
+        parser.error("the measured interval must include the full outage and a recovery period")
     args.out.mkdir(parents=True, exist_ok=False)
 
     server = ThreadingHTTPServer((args.metrics_bind, args.metrics_port), MetricsHandler)
@@ -662,7 +663,6 @@ def main() -> None:
                 f'up{{job="{name}"}}',
                 steady["startedAtMs"],
                 observed_until_ms,
-                0.5 if name == "flink-validation-harness" else 1.0,
             )
             for name in ("flink-jobmanager", "flink-taskmanager", "flink-validation-harness")
         }
@@ -704,7 +704,6 @@ def main() -> None:
         if not summary["passed"]:
             raise SystemExit(1)
     finally:
-        compose("unpause", "clickhouse", check=False)
         server.shutdown()
 
 

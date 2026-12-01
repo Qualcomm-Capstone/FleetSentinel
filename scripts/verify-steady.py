@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Fixed-rate, single-host acceptance run; not a Kafka capacity benchmark."""
 import argparse
-from io import BytesIO
 import json
 from pathlib import Path
 import sys
@@ -11,10 +10,10 @@ import urllib.parse
 import urllib.request
 import uuid
 from confluent_kafka import Producer
-from fastavro import schemaless_writer
 
 sys.path.insert(0, str(Path('exploration').resolve()))
 sys.path.insert(0, str(Path('exploration/scripts').resolve()))
+from fleetsentinel_ingest.telemetry_codec import encode_signal, protobuf_bytes
 from fleetsentinel_ingest.nuscenes_source import extract_native_signals
 from ship_to_gateway import _signal_row
 from nuscenes.nuscenes import NuScenes
@@ -42,7 +41,6 @@ def main():
     baseline_restarts=get(f'http://localhost:8081/jobs/{job}/metrics?get=numRestarts')
     assert baseline_restarts, 'restart metric unavailable before run'
     baseline_restart_count=int(baseline_restarts[0]['value'])
-    schema = json.loads(Path('schemas/vehicle-signal.avsc').read_text())
     nusc = NuScenes(version='v1.0-mini', dataroot='data/nuscenes', verbose=False)
     can = NuScenesCanBus(dataroot='data/nuscenes')
     templates = [_signal_row(s) for s in extract_native_signals(nusc, nusc.scene[0], run, can)]
@@ -104,9 +102,9 @@ def main():
                      values_num=dict(speed_mps=3.0,mission_active=1.0,planned_stop=0.0,
                                      sensor_healthy=float((index//args.rate//5)%2)),
                      values_vec={},values_str=dict(mission_id='load-test'))
-        buf=BytesIO(); schemaless_writer(buf,schema,rec)
-        producer.produce('telemetry.records',key=run,value=buf.getvalue(),on_delivery=delivery,
-                         headers=[('vehicle_id',run),('boot_id',run),('seq',str(index)),('kind','RECORD_KIND_SIGNAL')])
+        payload = protobuf_bytes(encode_signal(rec))
+        producer.produce('telemetry.records',key=run,value=payload,on_delivery=delivery,
+                         headers=[('vehicle_id',run),('boot_id',run),('seq',str(index)),('kind', 'RECORD_KIND_SIGNAL'), ('payload_format', 'protobuf-v1')])
         sent+=1
         producer.poll(0)
     if producer.flush(10): errors.append('producer did not drain')
