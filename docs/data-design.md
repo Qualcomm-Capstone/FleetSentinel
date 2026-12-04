@@ -1,10 +1,12 @@
-# FleetSentinel — 데이터 구조와 해석 가이드
+# FleetSentinel 데이터 설계
 
-한 주행 장면에 포함된 카메라·점군·차량 신호·객체 주석의 구조와 연결 관계를 설명한다.
+차량 신호와 객체 메타데이터는 Protobuf로 전송하고 ClickHouse에서 조회한다.
+카메라·LiDAR·레이더는 차량에서 MCAP에 기록하고, 선택한 구간의 파일과 참조를 각각
+오브젝트 스토리지와 Kafka에 보낸다. 실제 관측과 시뮬레이션의 차이는 시간과 좌표, 신호 단위를 함께 확인해야 한다.
 
-- **데이터 구성:** [재생 화면](#1-재생-화면으로-보는-세-가지-데이터) → [nuScenes 스키마](#2-nuscenes-구조) → [데이터셋 규모](#3-원천-데이터)
-- **데이터 처리:** [필드 계약](#5-필드-계약) · [시간 계약](#6-시간-계약) · [좌표 계약](#7-좌표-계약)
-- **발생량과 검증:** [채널별 발생량](#4-채널별-발생량) · [검증 결과](#10-검증)
+- [원천 구조](#2-nuscenes-구조) · [데이터셋과 시뮬레이션](#3-원천-데이터) · [채널별 발생량](#4-채널별-발생량)
+- [필드 계약](#5-필드-계약) · [시간 계약](#6-시간-계약) · [좌표 계약](#7-좌표-계약)
+- [검증 규칙](#8-데이터-검증과-원천-해석) · [저장과 조회](#9-저장-구조와-조회) · [기존 검증 결과](#10-검증)
 
 ---
 
@@ -14,7 +16,7 @@
 
 **Rerun**으로 약 20초 길이의 `scene-0061`을 재생한 화면이다.
 
-![scene-0061의 Rerun 재생: 전방 카메라, LiDAR와 객체 주석, 속도와 조향 그래프](assets/data-rerun-scene-0061.png)
+![scene-0061의 Rerun 재생: 전방 카메라, LiDAR와 객체 주석, 속도와 조향 그래프](../exploration/assets/data-rerun-scene-0061.png)
 
 *scene-0061 재생 화면. 위쪽은 전방 카메라와 3D 공간, 아래쪽은 속도·조향 그래프다.
 원천: nuScenes / Motional.*
@@ -34,13 +36,13 @@ flowchart TD
     D["한 주행 장면"] --> S["① 차량 신호"]
     D --> A["② 객체 메타데이터"]
     D --> R["③ 원시 센서"]
-    S --> S1["한 채널의 한 관측 = 1건<br/>조향각·IMU·ego_pose<br/>1,307.7 레코드/s · 464 KiB/s"]
-    A --> A1["한 시점의 객체 박스 = 1건<br/>위치·크기·방향·분류<br/>94.3 객체/s · 39 KiB/s"]
+    S --> S1["한 채널의 한 관측 = 1건<br/>조향각·IMU·ego_pose<br/>1,307.7 레코드/s"]
+    A --> A1["한 시점의 객체 박스 = 1건<br/>위치·크기·방향·분류<br/>94.3 객체/s"]
     R --> R1["사진 또는 점군 파일 = 1건<br/>카메라·LiDAR·레이더<br/>158.8 파일/s · 25.89 MiB/s"]
 ```
 
-위 수치는 원천 발생량이다. 클라우드 전송량은 채널 선택·보고 간격·사건 구간에 따라 정한다.
-채널별 측정값은 §4, 전송 정책은 [SDD](sdd.md)를 따른다.
+그림의 수치는 mini 10장면에서 얻은 원천 발생량이다. 클라우드 전송량은 채널 선택, 보고 간격,
+사건 구간에 따라 달라진다. [전송 정책과 아키텍처](sdd.md)
 
 ---
 
@@ -214,7 +216,7 @@ CAN bus 확장은 별도로 내려받는다. 객체 메타데이터에는 사람
 3차원 회전은 **어떤 축을 중심으로 얼마나 돌리는가**로 설명할 수 있다.
 단위 쿼터니언은 이 회전축과 회전각을 네 값 `(w, x, y, z)`에 담는다.
 회전각이 θ일 때 `w = cos(θ/2)`, `(x, y, z) = 단위 회전축 × sin(θ/2)`로 표현한다.
-예를 들어 z축을 중심으로 90° 회전하면 약 `(0.7071, 0, 0, 0.7071)`이다.
+z축을 중심으로 90° 회전한 예는 약 `(0.7071, 0, 0, 0.7071)`이다.
 [회전축·각도와 쿼터니언의 관계 — SciPy 공식 문서](https://docs.scipy.org/doc/scipy/reference/generated/scipy.spatial.transform.Rotation.from_quat.html)
 
 이 프로젝트에서는 다음 세 곳에 사용한다.
@@ -223,7 +225,7 @@ CAN bus 확장은 별도로 내려받는다. 객체 메타데이터에는 사람
 - **센서 장착 방향:** `calibrated_sensor.rotation`으로 센서 좌표를 차량 좌표로 회전시킨다. 장착 위치의 평행이동을 함께 적용해 점군을 정렬한다(§7.2).
 - **객체 박스 방향:** `sample_annotation.rotation`으로 주변 차량·보행자의 3D 박스를 해당 방향으로 배치한다.
 
-회전을 나타내는 단위 쿼터니언은 크기가 1이므로 `√(w²+x²+y²+z²) ≈ 1`을 검증한다(§8.3).
+Flink는 신호와 객체 박스의 회전 쿼터니언 중 검사 대상의 크기가 1에 가까운지 확인한다(§8.3).
 nuScenes의 성분 순서는 `(w, x, y, z)`이며, 재생기는 Rerun에 전달할 때 `(x, y, z, w)`로 순서를 바꾼다.
 회전의 합성·역변환과 정규화 예시는 [ROS 2의 쿼터니언 기초 설명](https://github.com/ros2/ros2_documentation/blob/rolling/source/ROS-Framework/interfaces/Working-with-interfaces/Quaternion-Fundamentals.rst)에서 확인할 수 있다.
 
@@ -237,7 +239,7 @@ nuScenes의 성분 순서는 `(w, x, y, z)`이며, 재생기는 Rerun에 전달�
 ### 3.1 데이터셋 규모와 센서 구성
 
 [nuScenes](https://www.nuscenes.org/)는 보스턴·싱가포르의 실도로에서 수집한 자율주행 데이터셋이다.
-전체 공개본은 약 20초 길이의 1,000장면으로 구성된다. 이 프로젝트는 **v1.0-mini 10장면**을 사용한다.
+전체 공개본은 약 20초 길이의 1,000장면으로 구성된다. 아래 발생량과 검증 기록은 **v1.0-mini 10장면** 기준이며, 현재 재생 스크립트는 trainval 장면도 읽는다.
 
 ```mermaid
 flowchart TD
@@ -262,15 +264,25 @@ flowchart TD
 
 ### 3.3 동시 재생 스트림
 
-재생기는 장면마다 가상 `vehicle_id`를 부여해 N개 스트림을 동시에 생성한다.
-N은 **동시 재생 스트림 수**이며, 두 원천 차량의 데이터를 재사용한다.
+다중 차량 재생은 nuScenes 장면에 가상 `vehicle_id`를 부여한다. N은 두 원천 차량의 기록을
+재사용해 만든 **동시 재생 스트림 수**다. [다중 차량 재생 코드](../exploration/fleetsentinel_ingest/fleet_replay.py)
+
+### 3.4 Webots 시뮬레이션
+
+Webots 데모는 카메라 6대(각 12 Hz), 32채널 LiDAR 1대(20 Hz), 레이더 5대(각 13 Hz)를
+시뮬레이션 시각으로 기록한다. 카메라 기본 인코딩은 프레임별 BGRA/LZ4다. LiDAR는
+`x/y/z`와 레이어, 점별 시각을 저장하고 레이더는 거리·방위각·방사 속도·수신 전력을 보존한다.
+센서가 제공하지 않는 LiDAR 반사 강도나 레이더의 3차원 속도 성분은 생성하지 않는다.
+[Webots 센서 구성](../exploration/README.md#webots-nuscenes-기준-센서-구성) · [센서 인코딩](../exploration/fleetsentinel_ingest/webots_source.py)
 
 ---
 
 ## 4. 채널별 발생량
 
-`measure_dataset.py`의 기존 mini 10장면 측정값이다. 원시 센서·객체는 스팬 합 **196.5초**,
-신호는 **199.5초**를 기준으로 계산했다. KiB = 1,024 B, MiB = 1,024 KiB다.
+기존 v1.0-mini 10장면의 관측 수와 원시 센서 파일 크기를 기록했다.
+재현에는 v1.0-mini 메타데이터와 해당 센서 파일, CAN bus 확장이 필요하다.
+원시 센서·객체는 장면 스팬 합 **196.5초**, 신호는 **199.5초**를 기준으로 계산했다.
+KiB = 1,024 B, MiB = 1,024 KiB다. [측정 스크립트](../exploration/scripts/measure_dataset.py)
 
 ### 4.1 원시 센서: 12채널, 25.89 MiB/s
 
@@ -328,7 +340,8 @@ pie showData
 - **`ego_pose` — 19.7 Hz, 3,935건:** `translation[3]`, `rotation[4]`, 파생 `lat`/`lon`, `location`.
 - **`vehicle_monitor` — 2.0 Hz, 399건:** `vehicle_speed`, `yaw_rate`, `steering`, `brake`, `throttle`, `gear_position`, 바퀴 rpm 2종, `battery_level`, 방향지시등 등 14필드.
 
-전송 헤더·장면·채널·시각을 포함한 JSON 레코드의 평균 크기는 **363 B**다.
+측정 스크립트의 신호 바이트 수는 값 맵을 JSON으로 직렬화한 크기다.
+현재 전송량은 실제 선택된 Protobuf 배치와 헤더를 기준으로 계산한다.
 
 </details>
 
@@ -339,8 +352,8 @@ pie showData
 ### 4.3 객체 메타데이터: 18,538개 박스
 
 키프레임은 약 **2 Hz**, 프레임당 객체는 평균 **45.9개**, 최대 **156개**다.
-객체 레코드는 평균 약 **420 B**, 전체는 약 **39 KiB/s**다.
-키프레임 하나의 객체를 배열로 전송할 때는 최대 배치 크기를 확인해야 한다.
+원천 객체는 초당 약 **94.3개**다. MQTT는 객체를 레코드별로 담고
+키프레임 경계와 독립적으로 배치의 건수·바이트 제한에 맞춰 나눈다.
 
 ### 4.4 동시 스트림 수에 따른 발생량
 
@@ -348,417 +361,382 @@ pie showData
 
 ```text
 신호 레코드/초 = 1,307.7 × N
-신호 데이터/초 = 464 KiB × N       (JSON 레코드 평균 363 B)
+객체 레코드/초 = 94.3 × N
 원시 데이터/초 = 25.89 MiB × N
 ```
 
-실제 클라우드 전송량은 보고 간격·선택 채널·집중 관찰 비율·이력 요청량으로 산정한다.
-동시 접속 목표와 전송 정책은 [SDD](sdd.md)에 정리했다.
+차량당 스트림 1개를 가정하면 동시 접속 설계 기준인 차량 50~100대에 `N = 50~100`을
+대입할 수 있다. 클라우드 전송량은 보고 간격·선택 채널·집중 관찰 비율·이력 요청량에 따라
+따로 산정한다. [선택적 전송 설계와 주기 보고 예시](sdd.md#s-3-선택적-전송과-영속-outbox-기반-배칭)
 
 ---
 
 ## 5. 필드 계약
 
-세 레코드는 **무엇을 관측했는지**를 나타내고, 전송 헤더는 **어떤 차량이 어떤 전송 항목으로 보냈는지**를 나타낸다.
-
-```mermaid
-flowchart TD
-    H["전송 식별자<br/>vehicle_id · boot_id · seq"] --> S["SIGNAL<br/>channel + sensor_time + 값 맵"]
-    H --> O["PERCEPTION<br/>sample_id + track_id + 3D 박스"]
-    H --> R["SEGMENT_REF<br/>segment_id + blob_uri + 구간"]
-    R -. "파일 참조" .-> M["MCAP 원본 파일<br/>사진·점군·캘리브레이션"]
-```
-
-`track_id`는 주변 객체, `segment_id`는 원본 파일, `vehicle/boot/seq`는 전달 레코드의 식별자다.
-아래 표에 각 레코드의 필드명·타입·제약 조건을 정리했다.
+MQTT·gRPC·Kafka의 텔레메트리 본문은 같은 Protobuf 메시지를 사용한다.
+차량 신호와 객체는 MQTT 배치나 gRPC 스트림에서 받고, 업로드 서버도 원본 파일 참조를
+같은 형식으로 Kafka에 발행한다. [Protobuf 정의](../gateway/src/main/proto/ingest.proto)
 
 ### 5.0 전송 식별자와 Kafka 헤더
 
-Kafka 파티션 키는 `vehicle_id`, 저장 레코드 식별 키는 **`(vehicle_id, boot_id, seq)`**다.
-다음 값은 Avro 본문과 분리해 Kafka 헤더에 저장하며, 수치는 UTF-8 문자열로 전달한다.
+Kafka의 기본 텔레메트리 토픽은 `telemetry.records`, 파티션 키는 `vehicle_id`다.
+재시도에서도 **`(vehicle_id, boot_id, seq)`**를 유지한다. 헤더는 본문과 분리해 UTF-8로 저장한다.
 
-| 헤더 | 의미 |
+| 헤더 | 값과 의미 |
 |---|---|
-| `vehicle_id` | 인증된 차량 식별자 |
-| `boot_id` | gRPC WAL의 생애 ID. MQTT에서는 차량·원천 boot·stream으로 생성한 UUIDv5 |
-| `seq` | 영속 수용한 레코드의 순번. MQTT는 stream별 발급. 서버 클립 참조는 `0` |
-| `kind` | SIGNAL / PERCEPTION / SEGMENT_REF |
-| `source_boot_id` | MQTT outbox의 원래 생애 ID |
-| `stream_id` | MQTT 전달 목적: `status` / `event` / `history` |
-| `report_interval_ms` | MQTT 보고 간격. 최신성·미수신 판단에 사용 |
-| `producer_origin` | 클립 제어 서버가 발행한 원본 참조는 `clip-upload` |
+| `vehicle_id` | 인증 경로로 식별한 차량 |
+| `boot_id` | gRPC WAL의 세션 ID, MQTT bridge가 차량·원천 boot·stream으로 만든 UUIDv5, 또는 서버의 `clip-<작업 ULID>` |
+| `seq` | 영속 수용 시 발급한 순번. MQTT는 stream별로 할당하며 서버 클립 참조는 `0` |
+| `kind` | `RECORD_KIND_SIGNAL`, `RECORD_KIND_PERCEPTION`, `RECORD_KIND_SEGMENT_REF` |
+| `payload_format` | `protobuf-v1`. Kafka value는 `kind`에 대응하는 단일 메시지의 직렬화 바이트 |
+| `source_boot_id` | MQTT 차량 outbox의 원래 세션 ID |
+| `stream_id` | MQTT 전달 목적. `status`, `event`, `history` |
+| `report_interval_ms` | MQTT 보고 간격. 최신성·미수신 기준 계산에 사용 |
+| `producer_origin` | 서버가 발행한 클립 참조에 `clip-upload` 표시 |
 
-MQTT는 stream별 `boot_id`를 생성해 같은 `seq`의 충돌을 피한다. 재전송에도 같은 식별 키를 유지한다.
-인증·배치·ACK·중복 제거의 상세 계약은 [MQTT 수집 계약](mqtt-contract.md#2-저장ack중복-제거의-상세-계약)를 따른다.
+플랫폼은 MQTT QoS 1에서 브로커의 PUBACK과 bridge의 application ACK를 구분한다.
+차량은 `fleet/v1/{vehicle_id}/up/{stream}`에 영속 outbox의 배치를 발행하고,
+`fleet/v1/{vehicle_id}/ack/{stream}`에서 application ACK를 받는다. 배치는 `FSMQ\x03` 접두사,
+32바이트 SHA-256 배치 ID, `MqttTelemetryBatch` 본문으로 구성한다. 배치 ID는 접두사와 본문의
+연결 바이트에 대해 계산한다. 배치에는 한 stream의 연속 시퀀스가 최대 128건, 프레임 전체는
+최대 64 KiB 들어간다. 재전송에는 SQLite에 저장한 동일 배치 바이트를 사용한다.
 
-MQTT 업로드 제어 서버는 파일별 작업 ID로 `boot_id=clip-<업로드 ULID>`, `seq=0`을 고정하고,
-`kind=RECORD_KIND_SEGMENT_REF`, `producer_origin=clip-upload`를 함께 보낸다. 참조 본문·헤더는
-PostgreSQL outbox에 한 번 저장해 재발행에서도 유지한다. Flink는 이 origin/kind 조합을 검증한 뒤
-센서 SeqWindow를 읽거나 갱신하기 전에 통과시킨다. 파일마다 생기는 boot가 차량 센서 순서 상태를
-초기화하거나 누적시키지 않도록 하기 위해서다. ClickHouse는 기존 식별 키로 재발행 중복을 처리한다.
+Bridge는 배치 전체의 Kafka 쓰기가 성공하면 차량·원천 boot·stream·배치 ID·첫 순번·마지막 순번을
+JSON으로 돌려준다. 차량은 보관한 배치와 결과가 일치할 때 해당 outbox 범위만 삭제한다.
+이 확인의 범위는 Kafka까지다. gRPC `StreamTelemetry`의 누적 `ack_seq`도 Kafka 쓰기 확인을
+기준으로 그 순번까지 WAL을 커밋한다. [MQTT 배치 정의](../exploration/fleetsentinel_ingest/mqtt_contract.py) ·
+[Bridge](../exploration/fleetsentinel_ingest/mqtt_bridge.py) · [차량 SQLite](../exploration/fleetsentinel_ingest/telemetry_store.py)
 
-### 5.1 신호 (`vehicle-signal`)
+서버가 발행하는 클립의 본문과 헤더는 PostgreSQL outbox에 함께 저장한다. 참조가 재발행되면
+Flink는 인증된 발행 경로가 표시한 `producer_origin`·종류·boot·순번 조합을 확인한 뒤 센서
+시퀀스 창을 거치지 않고 저장 경로로 보낸다. 파일마다 새 boot가 생겨도 센서 상태가 유지되고,
+클립 참조의 중복은 ClickHouse 조회 뷰에서 처리된다. [클립 발행](../gateway/src/main/java/io/fleetsentinel/gateway/clip/ClipWorker.java) ·
+[Flink 중복 제거](../flink-pipeline/src/main/java/io/fleetsentinel/pipeline/dedup/DedupFunction.java)
 
-레코드 하나는 **한 채널의 한 샘플**이다. 값은 타입별 맵에 담는다.
-스키마: [vehicle-signal.avsc](../schemas/vehicle-signal.avsc).
+### 5.1 신호 `VehicleSignal`
 
-<details>
-<summary>신호 필드와 채널별 값 제약 펼치기</summary>
+레코드 하나는 한 채널의 한 관측이다. 값은 타입별 맵에 담고 결측값은 키를 생략해 표현한다.
 
-| 필드 | 타입 | 제약 | 설명 |
-|---|---|---|---|
-| §5.0 전송 헤더 | — | PK = `(vehicle_id, boot_id, seq)` | |
-| `scene_id` | string | NOT NULL | 소속 장면 |
-| `channel` | string | NOT NULL | 신호 채널명. nuScenes 원천 채널은 §4.2 참조 |
-| `sensor_time` | timestamp-micros | NOT NULL | **센서 클럭.** 정본 시간축 |
-| `log_time` | timestamp-micros | NOT NULL | 온보드 기록 시각 |
-| `values_num` | map\<double\> | NOT NULL (빈 맵 허용) | 속도·조향각 등 스칼라 값 |
-| `values_vec` | map\<array\<double\>\> | NOT NULL | 위치·가속도 등 3차원 벡터, 4성분 쿼터니언 |
-| `values_str` | map\<string\> | NOT NULL | 문자열 값. 현재 `location` 하나 |
-
-타입별 맵은 Flink·ClickHouse에서 값마다 타입을 분기하는 처리를 줄인다.
-
-null은 해당 키를 생략해 표현한다. `lat`/`lon` 변환 실패에도 같은 규칙을 적용한다.
-
-`ego_pose` 채널의 `values`:
-
-| 키 | 타입 | 제약 | 설명 |
-|---|---|---|---|
-| `translation` | array\<double\>[3] | z는 항상 0 | ENU 로컬 미터(§7) |
-| `rotation` | array\<double\>[4] | \|q\| ≈ 1 | 쿼터니언 (w, x, y, z) |
-| `lat` / `lon` | double | nullable | WGS84 파생(§7). 변환 실패 시 null |
-| `location` | string | NOT NULL | 4개 지역 중 하나 |
-
-CAN 채널의 주요 값 제약:
-
-| 키 | 채널 | 제약 |
+| 필드 | Protobuf 타입 | 의미 |
 |---|---|---|
-| `value` (조향각) | `steeranglefeedback` | 조향 휠 회전각. mini 범위 **[-5.13, 5.48] rad**. 전체 데이터셋 범위는 추가 측정 예정 |
-| `vehicle_speed` | `vehicle_monitor` | >= 0. mini 실측 [0, 53.8] |
-| `rotation_rate` | `ms_imu` | array[3], z가 yaw rate |
+| `scene_id`, `channel` | `string` | 장면과 신호 채널. Flink는 두 값이 비어 있으면 거절 |
+| `sensor_time`, `log_time` | `int64` | 발생·기록 시각. Epoch 마이크로초 |
+| `values_num` | `map<string, double>` | 속도·조향·제동과 같은 스칼라 |
+| `values_vec` | `map<string, DoubleVector>` | 위치·가속도·쿼터니언 등. 각 값은 `repeated double`을 감싸는 메시지 |
+| `values_str` | `map<string, string>` | 지역, 데이터 원천, 좌표계, 단위 등 채널별 메타데이터 |
 
-</details>
+`ego_pose`의 좌표는 원천에 따라 달라진다. nuScenes는 `translation`과 `rotation` 벡터 및
+`location`을, Webots는 `lat`·`lon`·`altitude_m`, `webots_position`과 원천·좌표계 표시를
+제공한다. 각 원천의 지도 좌표 변환은 §7을 따른다.
 
-### 5.2 객체 메타데이터 (`perception-object`)
+nuScenes의 `vehicle_monitor.vehicle_speed`는 km/h, `brake`는 bar, `steering`은 도 단위다.
+`steeranglefeedback.value`는 rad, `ms_imu.rotation_rate`는 rad/s다. mini 측정에서
+`steeranglefeedback.value`는 −5.13~5.48 rad, `vehicle_speed`는 0~53.8 km/h였다.
+[nuScenes CAN bus 필드 정의](https://github.com/nutonomy/nuscenes-devkit/blob/master/python-sdk/nuscenes/can_bus/README.md#can-bus-messages)
 
-레코드 하나는 **3D 박스 하나**다. 스키마: [perception-object.avsc](../schemas/perception-object.avsc).
+운행 판단은 `fleet_status`의 `speed_mps`, `mission_active`, `planned_stop`,
+`sensor_healthy`를 사용한다. Webots는 시나리오 상태에서 이 값을 만들고 조향·제동 지령을
+함께 남긴다. nuScenes CAN의 `vehicle_monitor`는 원천의 계측 신호이며 임무·센서 건전성 값은
+합성하지 않는다. [Webots 신호 생성](../exploration/fleetsentinel_ingest/webots_source.py) ·
+[운행 경보 판정](../flink-pipeline/src/main/java/io/fleetsentinel/pipeline/alert/VehicleMonitorFunction.java)
 
-<details>
-<summary>객체 메타데이터 필드 펼치기</summary>
+### 5.2 객체 메타데이터 `PerceptionObject`
 
-| 필드 | 타입 | 제약 | 설명 |
-|---|---|---|---|
-| §5.0 전송 헤더 | — | PK = `(vehicle_id, boot_id, seq)` | |
-| `scene_id` / `sample_id` | string | NOT NULL | 장면 / 키프레임 |
-| `sensor_time` | timestamp-micros | NOT NULL | 키프레임 시각 |
-| `track_id` | string | NOT NULL | 같은 scene 안에서 프레임 간 객체를 연결하는 식별자 |
-| `category` | string | NOT NULL | `vehicle.car`, `human.pedestrian.adult` 등 (분류체계 23종) |
-| `attribute` | string | nullable | `vehicle.moving` / `vehicle.parked` / `pedestrian.standing` 등 |
-| `center_x/y/z` | double | NOT NULL | 박스 중심 (**글로벌 프레임**, m) |
-| `size_w/l/h` | double | > 0 | **(width, length, height)** 순서 — §10.3에서 실측 확정 |
-| `rot_w/x/y/z` | double | \|q\| ≈ 1 | 박스 자세 쿼터니언 |
-| `visibility` | string | NOT NULL | `v0-40` / `v40-60` / `v60-80` / `v80-100` — 카메라에 보이는 비율 |
-| `num_lidar_pts` | int | >= 0 | 박스 안의 LiDAR 포인트 수. 0은 거리나 가림 때문에 정상적으로 발생할 수 있다(§8.1) |
-| `num_radar_pts` | int | >= 0 | 박스 내 레이더 포인트 수 |
+레코드 하나는 키프레임에서 주석으로 표시한 3D 박스 하나다.
+`track_id`는 같은 nuScenes 장면 안에서만 연결에 사용한다.
 
-</details>
+| 필드 | Protobuf 타입 | 의미 |
+|---|---|---|
+| `scene_id`, `sample_id`, `track_id`, `category` | `string` | 장면·키프레임·객체·분류. Flink는 빈 값을 거절 |
+| `sensor_time` | `int64` | 키프레임 시각. Epoch 마이크로초 |
+| `attribute` | `optional string` | `vehicle.moving` 등 속성. nuScenes에서 여러 속성이 있으면 첫 항목을 저장 |
+| `center_x/y/z` | `double` | 박스 중심. 지역 지도의 global 프레임, m |
+| `size_w/l/h` | `double` | 폭·길이·높이 순, 각 값이 양수 |
+| `rot_w/x/y/z` | `double` | 박스 자세의 단위 쿼터니언 |
+| `visibility` | `string` | 가시 비율 구간. `v0-40`, `v40-60`, `v60-80`, `v80-100` |
+| `num_lidar_pts`, `num_radar_pts` | `int32` | 원천 주석에 기록된 박스 내부 점 수. 0도 정상 관측 |
 
-### 5.3 원시 로그 참조 (`segment-ref`)
+박스에는 지도 지역 식별자가 없다. 현재 Flink는 박스의 로컬 중심을 그대로 적재하며
+ClickHouse 객체 행의 `lat`·`lon`은 NULL로 남긴다.
+[nuScenes 주석 변환](../exploration/fleetsentinel_ingest/nuscenes_player.py) ·
+[Flink 디코더](../flink-pipeline/src/main/java/io/fleetsentinel/pipeline/transform/DecodeFunction.java)
 
-원시 센서 파일은 오브젝트 스토리지에 저장하고, `segment-ref`로 위치와 시간 범위를 조회한다.
-3D 재생에 필요한 캘리브레이션도 함께 보관한다.
-스키마: [segment-ref.avsc](../schemas/segment-ref.avsc).
+### 5.3 원시 로그 참조 `SegmentRef`
 
-<details>
-<summary>원본 파일 참조 필드 펼치기</summary>
+파일은 오브젝트 스토리지에 두고 ClickHouse 클립 카탈로그에서 차량과 시간으로 조회한다.
+MQTT는 작업 제어와 메타데이터 교환에, HTTPS multipart는 파일 전송에 사용한다.
 
-| 필드 | 타입 | 제약 | 설명 |
-|---|---|---|---|
-| §5.0 전송 헤더 | — | PK = `(vehicle_id, boot_id, seq)` | |
-| `segment_id` | string(ULID) | UNIQUE | 원본 파일의 식별자 |
-| `scene_id` | string | nullable | 재생 장면 식별자 |
-| `blob_uri` | string | NOT NULL | 로그 파일 위치 |
-| `t_start` / `t_end` | timestamp-micros | NOT NULL | 세그먼트 시간 범위 |
-| `sensor_channels` | array\<string\> | NOT NULL | 포함 채널 목록 |
-| `size_bytes` | long | > 0 | |
-| `checksum` | string | NOT NULL | sha256 — 무결성 검증 |
-| `sample_count` | int | > 0 | MCAP 메시지 수 |
-| `state` | enum | NOT NULL | `UPLOADED` / `DROPPED` |
-| `drop_reason` | string | nullable | 업로드 포기 사유 |
-| `calibration` | map\<string\> | NOT NULL | 3D 재구성에 사용하는 채널별 외부·내부 파라미터(§7.2) |
+| 필드 | Protobuf 타입 | 의미 |
+|---|---|---|
+| `segment_id`, `scene_id` | `string`, `optional string` | 클립 식별자와 장면. 업로드 서버가 발행한 클립에는 작업 ULID를 사용 |
+| `blob_uri` | `string` | 원본 파일의 객체 저장 위치 |
+| `t_start`, `t_end` | `int64` | 센서 발생 시각 기준의 구간. Epoch 마이크로초 |
+| `sensor_channels` | `repeated string` | MCAP에 담긴 채널 목록 |
+| `size_bytes`, `sample_count` | `int64`, `int32` | 파일 바이트 수와 MCAP 메시지 수 |
+| `checksum` | `string` | SHA-256을 16진수 64자로 표현 |
+| `state`, `drop_reason` | `State`, `optional string` | 카탈로그의 `UPLOADED` 또는 `DROPPED` 상태와 사유. 현재 업로드 서버는 검증한 파일에 대해 `UPLOADED` 참조를 발행 |
+| `calibration` | `map<string, string>` | 채널별 캘리브레이션을 JSON 문자열로 저장 |
 
-</details>
-
-#### 원본 파일과 요청·업로드 식별자
-
-운영자 요청 한 건이 여러 회전 파일과 겹칠 수 있고, 사건·운영자 요청 여러 건이 같은 파일을
-공유할 수 있다. 차량은 파일별 pin을 유지하고 같은 파일의 업로드를 재사용한다.
-
-| 식별자 | 범위·역할 |
+| 식별자 | 범위와 역할 |
 |---|---|
-| MQTT `command_id` | `clip_request` 명령의 멱등 키. 후속 `clip_status.request_id`에 전달 |
-| 차량 파일 ID | 관리 spool manifest의 영속 식별자. MQTT `create`의 `request_id`로 사용 |
-| 업로드 작업 `id` | 서버 발급 ULID. 생성 응답 유실 시 같은 차량·파일 request_id로 복구 |
-| `segment_id` | 서버 업로드 ULID. 참조 재발행에서도 동일 |
+| 관제 명령 `command_id` | `clip_request`의 멱등 키. 후속 `clip_status.request_id`로 전달 |
+| 파일 ID | 차량 spool manifest의 영속 키. 업로드 `create.request_id`에 사용 |
+| 서버 작업 `id`와 참조 `segment_id` | 서버가 같은 차량·파일 요청에 같은 작업 ULID를 반환 |
+| `upload_id` | 현재 multipart 세대. 같은 작업 아래 갱신 가능 |
+| `correlation_id` | 개별 MQTT 요청·응답 연결 |
 
-관제 MQTT 명령의 요청 ID와 업로드 `create`의 파일 `request_id`는 서로 다른 단위다. 차량의 요청 조회 결과에는
-`requested`, `coverage`, `missing`, `partial`, `file_ids`, `uploaded_file_ids`가 포함된다.
-`uploads`는 파일별 전송 상태·재시도 횟수·다음 재시도 시각·오류·서버 작업 ID,
-`clip_upload_states`는 전송 상태별 건수를 제공한다.
-각 통신 시도의 `correlation_id`는 요청·응답 연결용이며 파일 멱등 키와 다르다.
-시간 구간은 센서 발생 시각의 epoch microseconds이며 `[start_us, end_us)`로 해석한다.
-`coverage`는 확보한 파일의 시간 범위를 요청 범위 안으로 잘라 합친 결과다. 센서별 모든 프레임의
-존재를 보장하는 지표가 아니므로 채널 목록·실제 샘플 수와 함께 확인한다.
+`create`의 `t_start_us`·`t_end_us`는 참조의 `t_start`·`t_end`가 되고,
+`sha256`은 `checksum`이 된다. `scene_id`, `sensor_channels`, `size_bytes`, `sample_count`,
+`calibration`은 동명 필드로 전달한다. `part_size_bytes`는 업로드의 분할 크기이며 기본값은 16 MiB다.
+서버는 `0 < t_start ≤ t_end`와 UTC 2300-01-01 이전의 종료 시각을 검사한다.
+[업로드 요청 검증](../gateway/src/main/java/io/fleetsentinel/gateway/clip/ClipApi.java) ·
+[참조 인코더](../gateway/src/main/java/io/fleetsentinel/gateway/clip/ClipReferenceEncoder.java)
 
-#### MQTT 업로드 메타데이터와 참조의 대응
+서버는 완성 객체의 크기와 SHA-256을 확인한 뒤 참조를 PostgreSQL에 저장한다.
+참조의 Kafka ACK까지 DB에 기록하면 작업 상태를 `COMPLETED`로 바꾸며, 차량은 이 receipt를
+SQLite에 저장한 뒤 파일의 pin을 해제한다. `part_urls`는 현재 `upload_id`를 반환한다.
+오래된 세대의 `complete`가 409로 돌아오면 차량은 새 세대를 조회하고 ETag를 비운 뒤 파트를 다시 전송한다.
+[서버 작업과 outbox](../gateway/src/main/resources/db/migration/V1__clip_upload_jobs.sql) ·
+[차량 업로드 상태](../exploration/fleetsentinel_ingest/clip_upload.py)
 
-| MQTT `create` 필드 | 참조 필드·용도 |
-|---|---|
-| `request_id` | 차량별 파일 업로드 멱등 키 |
-| `t_start_us`, `t_end_us` | `t_start`, `t_end` |
-| `size_bytes`, `sha256` | `size_bytes`, `checksum`. 서버가 저장된 객체를 읽어 검증 |
-| `part_size_bytes` | multipart 분할 크기. 기본 16 MiB |
-| `scene_id`, `sensor_channels`, `sample_count` | 같은 이름의 참조 필드 |
-| `calibration` | 채널별 JSON 문자열의 map. 같은 이름의 참조 필드 |
+요청 시간 범위는 `[start_us, end_us)`다. 요청 여러 건이 한 파일을 공유할 수 있고,
+한 요청이 여러 회전 파일에 걸칠 수 있다. 조회 결과의 `coverage`는 요청 시각 범위와 확보 파일
+범위의 교집합을 합친 값이다. 센서별 프레임 연속성을 판단하려면 `missing`, 채널 목록,
+채널별 실제 메시지 수를 함께 확인한다. [파일 선택과 보존](../exploration/fleetsentinel_ingest/raw_store.py)
 
-작업 조회는 `id`, `state`, `upload_id`, `blob_uri`, `size_bytes`, `sha256`, `part_size_bytes`,
-`error`를 반환한다. 업로드 작업의 `COMPLETED`와 Avro 참조의 `UPLOADED`는 다른 필드다.
-서버는 객체 검증 후 `UPLOADED` 참조를 준비하고, Kafka ACK까지 DB에 기록한 뒤 작업을
-`COMPLETED`로 만든다. 차량은 이 receipt를 SQLite에 저장한 뒤 pin을 해제한다.
-MQTT `part_urls` 응답에는 현재 `upload_id`가 포함되며 `complete` 요청도 `upload_id`와 `parts`를 함께 보낸다.
-만료된 multipart는 같은 작업 ID 아래 새 `upload_id`로 복구할 수 있다. 이전 세대 `complete`는 MQTT 응답의 `status=409`이며,
-차량은 새 세대를 조회한 뒤 ETag를 초기화하고 part를 다시 전송한다.
-클립 종료 시각은 ClickHouse `DateTime64(6)` 범위에 맞춰 UTC 2300-01-01 미만이어야 한다.
+### 5.4 실패 격리 `DlqEnvelope`
 
-#### 원본 로컬 보존량
+Flink 저장 잡은 Kafka 헤더와 형식을 검증한 뒤 `kind`에 맞춰 Protobuf를 읽는다. 격리 토픽의 기본값은 `telemetry.dlq`다. Kafka 값이
+유효한 메시지 바이트가 아니면 `PARSE_FAILURE`, 형식 헤더·종류·필수 식별자가 유효하지 않으면
+`SCHEMA_VALIDATION_FAILURE`, 값 검사가 실패하면 `BUSINESS_RULE_FAILURE`로 분류한다.
+`DlqEnvelope`의 `format_version`은 3이며 Kafka 헤더의 `payload_format`은 `protobuf-v1`이다.
+처리 단계·시각·오류를 원본 바이트, Kafka 토픽·파티션·오프셋·키, 순서를 보존한 헤더와 함께 기록한다.
 
-원본 관리 spool의 기본 상한은 1시간·128 GiB다. 신호 ring의 1시간·256 MiB와 별도로 계산한다.
-보존 기간은 로컬 파일 생성 시각, 구간 선택은 센서 발생 시각을 사용한다.
-§4의 원천 발생량 25.89 MiB/s를 연속 기록하면 시간당 약 91 GiB, 사건 30초는 약 777 MiB다.
-이 계산은 payload 발생량 기준이며 MCAP 오버헤드·캘리브레이션·선택된 미확인 파일이 더해진다.
-1시간·128 GiB는 이 프로젝트의 자원 절충이며 장치가 항상 1시간을 확보한다는 보장은 아니다.
-선택된 미확인 파일은 자동 만료하지 않으며 공간을 모두 차지하면 새 원본 수용에 실패한다.
-회전·전송·용량 정책과 선택 구간의 근거는 [SDD S-2](sdd.md#s-2--p-2-사건요청-기반-원본-선택과-보존-정책)를 따른다.
-
-### 5.4 실패 격리 (`dlq-envelope`)
-
-[dlq-envelope.avsc](../schemas/dlq-envelope.avsc)는 실패한 원본 바이트와 오류 종류·상세·처리 단계·시각·재시도 횟수를 보관한다.
-오류 종류는 파싱, 스키마 검증, 업무 규칙, 저장 실패의 네 가지다.
+스키마에는 `SINK_WRITE_FAILURE`도 정의되어 있다. 현재 ClickHouse 배치 쓰기에서 오류가
+발생하면 저장 잡이 실패하고 체크포인트에서 복구한다. 서버의 클립 무결성 오류는 업로드 작업 상태에서 확인한다. [DLQ 직렬화](../flink-pipeline/src/main/java/io/fleetsentinel/pipeline/DlqSerializationSchema.java) ·
+[ClickHouse 쓰기](../flink-pipeline/src/main/java/io/fleetsentinel/pipeline/sink/ClickHouseSink.java) ·
+[DLQ 확인 스크립트](../exploration/scripts/verify_kafka.py)
 
 ---
 
 ## 6. 시간 계약
 
-### 6.1 발생·기록·수신 시각의 분리
+### 6.1 발생·기록·적재 시각
 
-```mermaid
-sequenceDiagram
-    participant S as 센서
-    participant V as 차량 로컬 저장
-    participant C as 클라우드
-    S->>V: 관측 A (sensor_time = 12:00:00)
-    Note over V: log_time = 12:00:00.010<br/>연결 단절 중 보존
-    V->>C: 재연결 후 A 전송
-    Note over C: ingest_time = 12:00:30<br/>30초 전 관측을 지금 받은 것
-```
-
-발생·기록·수신 시각을 분리한다. 전송 지연 계산에는 센서와 서버의 시계 동기화가 필요하다.
-
-| 타임스탬프 | 부여 주체 | 용도 |
+| 필드 | 기준 | 용도 |
 |---|---|---|
-| `sensor_time` | 센서 자체 클럭 | **정본 시간축** — 파티션·정렬 기준 |
-| `log_time` | 온보드 기록 시점 | 온보드 버퍼링 지연 관측 |
-| `ingest_time` | 수신 시점 | 수신 이력, 시계 동기화 시 전송 지연 계산 |
+| `sensor_time` | 관측의 발생 시각. 재생은 관측 간 상대 시차를 유지하며 실행 시간축에 매핑 가능 | 조회 범위, 날짜 파티션, 최신 위치, 경보와 집계 |
+| `log_time` | 온보드 기록 시각을 담는 필드. 현재 nuScenes 실시간 재생은 처리 시각, Webots는 시뮬레이션 관측 시각을 기록 | 원천의 시계 계약에 따른 기록 지연 해석 |
+| `ingest_time` | 서버 적재 시 부여하는 ClickHouse 버전 시각 | 중복 행에서 최신 삽입 버전 선택 |
 
-### 6.2 키프레임 기준의 센서 시간 정렬
+텔레메트리의 시간 단위는 epoch µs, ClickHouse 컬럼은 `DateTime64(6, 'UTC')`다.
+MCAP 메시지의 시각은 ns 단위이므로 원본 기록기는 관측 시각을 1,000배 해 기록한다.
+nuScenes의 차량 신호와 물리 파일은 관측별 시각을 유지하고 객체에는 키프레임 시각을 적용한다.
+별도 시계를 비교해 지연을 계산하려면 차량과 서버의 동기화 및 각 필드가 담는 시계 종류를 확인한다.
+[nuScenes 재생 시간축](../exploration/fleetsentinel_ingest/nuscenes_runtime.py) ·
+[MCAP 기록기](../exploration/fleetsentinel_ingest/raw_recorder.py)
 
-`sample`은 가까운 시각의 센서 관측과 3D 주석을 연결한다.
-실제 결합에는 파일별 timestamp와 허용 시간 차이를 사용한다.
+### 6.2 지연 이력과 현재 상태
 
-### 6.3 지연 이력의 저장과 현재 상태 반영 분리
+업로드 대상으로 수용한 이력은 발생 시각으로 조회한다. MQTT `history_request`의 상세 이력 선택은
+SQLite의 수신 시각을 기준으로 하고 원본 클립 구간과 MCAP 분석 파일의 선택은 발생 시각을 쓴다.
+최신 차량 위치는 유효 좌표를 포함한 `ego_pose`의 발생 시각으로 선택한다.
 
-업로드 대상으로 수용한 이력은 원래 `sensor_time`으로 저장한다.
-`history` stream은 현재 경보 입력에서 제외하고, MQTT 상태 재전송도 발생 시각의 최신성을 검사한다.
-조회 API는 발생 시각을 기준으로 최신 좌표를 선택한다.
-
-보고 주기는 로컬 수신 시각으로 제어하고, 각 레코드에는 원래 센서 발생 시각을 유지한다.
-`history_request`의 구간 선택은 현재 로컬 ring 수신 시각 기준이다.
-Flink 최신성·미수신 판단은 보고 간격을 반영한다. 현 기본값과 시계 동기화 조건은 [SDD S-11](sdd.md)을 따른다.
+Flink는 `history`를 실시간 경보에서 제외한다. MQTT 상태의 최신성·미수신 기준에는 보고 간격의
+세 배와 기존 설정 중 큰 값을 사용한다. 시간에 민감한 경보 입력은 발생 시각 역전도 걸러낸다.
+Webots 데모는 실행 시작 시각에 시뮬레이션 경과 시간을 더해 관측 시각을 만든다.
+획득 벽시계 시각은 라이브의 전송 지연 계산에 별도로 쓸 수 있다.
+[Flink 실시간 필터](../flink-pipeline/src/main/java/io/fleetsentinel/pipeline/model/Decoded.java) ·
+[최신 위치 조회](../api/src/main/java/io/fleetsentinel/api/query/TelemetrySql.java) ·
+[Webots 기록 시간축](../exploration/fleetsentinel_ingest/webots_runtime.py)
 
 ---
 
 ## 7. 좌표 계약
 
-### 7.1 ENU → WGS84
+### 7.1 지도 표시 좌표
 
-`ego_pose.translation`은 지역 지도의 ENU 미터 좌표이며 `z = 0`이다.
-원본 좌표를 유지하면서 지도 표시용 `lat`/`lon`을 파생한다. 변환 실패 시 좌표만 null로 두고 행은 보존한다.
+nuScenes의 `ego_pose.translation`은 지역 지도의 로컬 미터 좌표다. 원천의 자세 추정은
+2차원 평면을 사용하고 `z = 0`이다. Flink는 `translation`의 동쪽·북쪽 값과 `location`의
+지역 원점을 사용해 WGS84를 파생한다. Webots는 `values_str.source=webots`,
+`coordinate_reference=wgs84`인 `ego_pose`의 `values_num.lat`·`lon`을 범위 확인 후 사용한다.
+두 경로 모두 지도 좌표가 없거나 변환이 실패하면 원천 신호를 보존하고 지도 컬럼을 NULL로 둔다.
+GeoJSON의 위치 배열 순서는 `[lon, lat]`다.
+[원점 정의](../exploration/fleetsentinel_ingest/geo.py) ·
+[Flink 좌표 변환](../flink-pipeline/src/main/java/io/fleetsentinel/pipeline/geo/SignalPosition.java)
 
-지역별 원점은 [geo.py](../exploration/fleetsentinel_ingest/geo.py)에 정의한다.
-GeoJSON에는 **`[lon, lat]` 순서**로 전달한다.
-
-### 7.2 센서 좌표 → 차량 좌표 → 지도 좌표
-
-```mermaid
-flowchart TD
-    P["센서 좌표<br/>LiDAR 점 x/y/z"] -->|"calibrated_sensor<br/>센서 장착 위치·회전"| E["ego 차량 좌표"]
-    E -->|"ego_pose<br/>관측 시각의 차량 위치·회전"| G["global 지도 좌표"]
-    A["객체 주석<br/>이미 global 좌표"] --> G
-    G -->|"지도 원점 + 좌표 변환"| W["WGS84 위경도<br/>지도 표시"]
-```
-
-**점군을 global로 옮긴 뒤 같은 좌표의 객체 박스와 비교한다.**
-객체 박스는 원천의 global 좌표를 사용한다.
-카메라에 겹쳐 그릴 때는 global에서 카메라 좌표로 역변환한 뒤 내부 파라미터로 픽셀에 투영한다.
-
-센서 외부 파라미터(extrinsics)는 차량에 장착된 센서의 위치와 회전을 나타낸다.
-점군과 객체 박스를 같은 좌표계로 정렬할 때 사용하며, 원본 파일의 `calibration`에 함께 보관한다.
-
-카메라 내부 파라미터(intrinsics)는 초점거리·주점을 담는 3×3 행렬이다.
-카메라 좌표의 3D 점을 이미지 픽셀로 투영할 때 사용한다.
-
----
-
-## 8. 관제에서 해석할 때 주의할 원천 특성
-
-### 8.1 객체 주석의 관측값과 분포
-
-`num_lidar_pts`는 박스 안의 LiDAR 포인트 수다. mini 주석의 **23.1%가 0**이며,
-거리·가림을 고려해 정상 값으로 유지한다. `visibility`는 카메라에 보이는 비율의 구간이다.
-
-클래스별로는 승용차와 성인 보행자가 **66.8%**를 차지한다. 클래스별 결과를 비교할 때 이 분포를 고려한다.
-레이더는 현재 원본 파일과 주석의 포인트 수를 보관한다.
-
-### 8.2 장면 설명에서 추출하는 환경 정보
-
-`scene.description`은 자유 텍스트다. 기록된 조건과 태그 부재에서 추정한 조건을 구분한다.
-예를 들어 `after rain`은 **강우 후**로 분류하고, 현재 강우 여부는 별도로 확인한다.
-
-### 8.3 검증 규칙
-
-| 규칙 | 대상 | 위반 시 |
-|---|---|---|
-| 조향각이 물리 범위 안 | 신호 | `BUSINESS_RULE_FAILURE` → DLQ. **경계값은 full 데이터셋 측정 후 확정**(mini는 [-5.13, 5.48]) |
-| 속도 >= 0 | 신호 | `BUSINESS_RULE_FAILURE` → DLQ |
-| 쿼터니언 \|q\| ≈ 1 | 신호·객체 메타데이터 | `BUSINESS_RULE_FAILURE` → DLQ |
-| 박스 크기 > 0 | 객체 메타데이터 | `BUSINESS_RULE_FAILURE` → DLQ |
-| `sensor_time` 단조성 (차량별) | 신호 | 경고 태그와 함께 행 유지 |
-| `num_lidar_pts` = 0 | 객체 메타데이터 | 정상 값으로 행 유지 |
-| 키프레임에 12센서 미충족 | 원시 | 세그먼트에 센서 결손 플래그 |
-| `checksum` 불일치 | 원시 | `SINK_WRITE_FAILURE` → 재업로드 |
-
----
-
-## 9. 저장 구조와 조회 용도
-
-### 9.1 ClickHouse 테이블과 조회 뷰
-
-현재 [ClickHouse DDL](../infra/clickhouse/001-schema.sql)을 기준으로 주요 컬럼을 표시했다.
-세 테이블은 각각 신호·객체·원본 파일 참조를 저장한다.
-
-세 테이블은 공통으로 `vehicle_id`, `boot_id`, `seq`, `ingest_time`을 갖는다.
-아래는 데이터 종류별 주요 컬럼이다.
-
-```mermaid
-erDiagram
-    signals_raw {
-        String channel
-        DateTime64 sensor_time
-        DateTime64 log_time
-        Map values_num
-        Map values_vec
-        Map values_str
-        Float64 lat_lon "Nullable, 2개 컬럼"
-    }
-    perception_raw {
-        String sample_id
-        String track_id
-        String category
-        DateTime64 sensor_time
-        Float64 center_x_y_z "3개 컬럼"
-        Float64 size_w_l_h "3개 컬럼"
-        Float64 rot_w_x_y_z "4개 컬럼"
-        String visibility
-        Int32 num_lidar_pts
-        Int32 num_radar_pts
-    }
-    segments_raw {
-        String segment_id
-        String blob_uri
-        DateTime64 t_start
-        DateTime64 t_end
-        Array sensor_channels
-        UInt64 size_bytes
-        String checksum
-        Enum8 state "UPLOADED 또는 DROPPED"
-        String drop_reason "Nullable"
-        Map calibration
-    }
-```
-
-공통 엔진은 `ReplacingMergeTree(ingest_time)`, 정렬 키는 `(vehicle_id, boot_id, seq)`다.
-신호·객체는 `sensor_time`, 세그먼트는 `t_start`의 날짜로 파티셔닝한다.
-같은 레코드의 재수신은 정렬 키로 식별하고, 조회 뷰에서 `FINAL`을 적용한다.
-그림의 좌표·크기·회전 필드는 묶어 표시했다. 전체 컬럼과 타입은 DDL을 따른다.
+### 7.2 센서 좌표에서 차량·지도 좌표로
 
 ```mermaid
 flowchart LR
-    S["signals_raw"] -->|"SELECT ... FINAL"| SV["fleet.signals"]
-    P["perception_raw"] -->|"SELECT ... FINAL"| PV["fleet.perception"]
-    R["segments_raw"] -->|"SELECT ... FINAL"| RV["fleet.segments"]
-    SV --> STATE["위치·궤적·속도·조향 조회"]
-    PV --> OBJECT["주변 객체·클래스·관측 상태 조회"]
-    RV --> CLIP["사건 구간과 원본 파일 검색"]
-    CLIP -->|"blob_uri"| MCAP["오브젝트 스토리지<br/>MCAP 재생"]
+    P["LiDAR 센서 좌표"] -->|"센서 외부 파라미터"| E["차량 좌표"]
+    E -->|"관측 시각의 차량 자세"| G["지역 지도 좌표"]
+    A["nuScenes 객체 박스"] --> G
+    G -->|"지역 원점과 ENU 변환"| W["WGS84"]
 ```
+
+누적 점군을 객체 박스와 비교할 때는 센서의 장착 회전·이동과 관측별 차량 자세를 순서대로
+적용한다. 카메라에 투영할 때는 지도 좌표에서 카메라 좌표로 역변환한 뒤 초점거리·주점을 담은
+3×3 내부 파라미터를 적용한다. MCAP는 원천별 센서 프레임과 캘리브레이션을 함께 보존한다.
+Webots 센서와 차량의 기본 프레임은 FLU(전방·좌측·상방)이며 카메라의 광학 프레임은
+RDF(우측·하방·전방)로 기록한다. [Webots 캘리브레이션](../exploration/fleetsentinel_ingest/webots_source.py)
+
+---
+
+## 8. 데이터 검증과 원천 해석
+
+### 8.1 객체 분포
+
+mini 주석의 **23.1%**는 박스 안의 LiDAR 점 수가 0이다. 거리·가림의 영향을 받는 정상 값이다.
+승용차와 성인 보행자가 전체 주석의 **66.8%**를 차지하므로 클래스별 결과를 비교할 때 관측 수를
+함께 본다. 레이더는 원천 파일과 주석의 점 수를 보존한다.
+
+### 8.2 장면 환경
+
+`scene.description`은 자유 텍스트다. `after rain`은 강우 후를 의미하며 기록 당시의 강우 여부는
+이 표현만으로 확인할 수 없다.
+
+### 8.3 구현된 값 검사
+
+| 대상 | 검사 기준 |
+|---|---|
+| 신호 속도 | `vehicle_speed`가 있으면 유한한 0 이상 값 |
+| 신호 회전 | `rotation`, `q`, `orientation`의 4성분 벡터에 대해 유한한 노름과 `abs(norm - 1) ≤ 0.001` |
+| 객체 박스 | 폭·길이·높이가 양수이며 회전 쿼터니언에 같은 노름 기준 적용 |
+| 파일 참조 | 파일 크기·메시지 수가 양수, 체크섬 길이 64자, 종료 시각이 시작 시각 이상, 유효 상태값 |
+| 완성 객체 | 업로드 서버가 객체를 읽어 선언한 크기·SHA-256과 대조 |
+
+Flink 값 검사 실패는 `BUSINESS_RULE_FAILURE`로 기록한다. mini 조향각 범위는 §5.1의 원천
+측정 기록으로 남긴다. 실시간 경보의 시간 역전 처리와 원본 파일 범위 확인은 각각의 처리 경로에서 수행한다. [Flink 검증 규칙](../flink-pipeline/src/main/java/io/fleetsentinel/pipeline/validate/Rules.java) ·
+[업로드 검증 worker](../gateway/src/main/java/io/fleetsentinel/gateway/clip/ClipWorker.java)
+
+---
+
+## 9. 저장 구조와 조회
+
+### 9.1 차량 SQLite와 MCAP spool
+
+| 저장소 | 데이터 | 보존 기준 |
+|---|---|---|
+| SQLite ring | 상세 신호·객체 메타데이터와 전송 선택용 시각 | 기본 1시간·256 MiB. 이력·전송·분석에 선택된 레코드는 필요한 동안 보존 |
+| SQLite outbox | stream별 순번과 대기 레코드·배치 | 기본 대기 상한 256 MiB. 일치하는 application ACK가 온 범위만 삭제 |
+| SQLite 명령·파일 manifest | 명령 결과, 원본 파일·범위·pin, 업로드 진행·receipt | 프로세스 재시작 후 선택·업로드·정리를 이어가는 데 사용 |
+| MCAP spool | 회전 원본, 추출된 클립 | 보존 기한과 크기 상한을 적용하고 선택한 파일은 완료 receipt까지 pin |
+
+SQLite는 WAL 모드와 트랜잭션으로 수용·순번·ACK 기록을 처리한다. outbox가 가득 차면
+새 입력의 수용을 대기시키고 ACK로 공간이 생긴 뒤 재시도한다. 수용 전에 메모리에 대기 중인
+데이터의 재공급은 원천 어댑터의 역할이다. [차량 SQLite 스키마](../exploration/fleetsentinel_ingest/telemetry_store.py)
+
+일반 `mqtt_ingest.py edge`의 원본 spool 기본값은 1시간·128 GiB다. `replay_nuscenes.py`와
+`webots_ingest.py` 데모의 기본 용량은 2 GiB다. 사건 예산은 기본적으로 원본 용량의 절반이며
+보호 중인 파일·열린 파일의 추가 쓰기·추출 작업 공간을 함께 계산한다. 예산을 초과한 요청은
+거절하고 이미 선택된 파일은 유지한다. 기간 제한은 파일 생성 시각, 구간 선택은 관측 시각을
+사용한다. 원천 발생량 25.89 MiB/s 기준으로 30초는 약 777 MiB, 1시간은 약 91 GiB이며
+이는 MCAP와 캘리브레이션 오버헤드를 제외한 크기다.
+[원본 spool과 사건 용량](../exploration/fleetsentinel_ingest/raw_store.py)
+
+### 9.2 ClickHouse 테이블과 조회 뷰
+
+| 적재 테이블 | 조회 뷰 | UTC 일 파티션 기준 | 용도 |
+|---|---|---|---|
+| `fleet.signals_raw` | `fleet.signals` | `sensor_time` | 신호 관측·최신 좌표·궤적 |
+| `fleet.perception_raw` | `fleet.perception` | `sensor_time` | 장면의 주변 객체·분류·관측 상태 |
+| `fleet.segments_raw` | `fleet.segments` | `t_start` | 시간 범위별 원본 클립 카탈로그 |
+
+세 테이블의 엔진은 `ReplacingMergeTree(ingest_time)`, 정렬 키는 `(vehicle_id, boot_id, seq)`다.
+Flink는 기본 4,096개 시퀀스 창으로 재전송 중복을 줄이고, 복구 중 다시 적재된 레코드는
+조회 뷰의 `FINAL`에서 합친다. 신호·객체·클립을 조회하는 API는 이 뷰를 사용한다.
+`dup_pressure`는 머지 전 중복 규모를 관찰하는 데 쓴다. `vehicle_progress`의 시퀀스 결번은
+신호 행만 세므로 동일 stream의 객체 순번도 결번에 포함한다. DDL에 선언한 신호 보존 기한은 발생 시각 기준 10년이다.
+[ClickHouse DDL](../infra/clickhouse/001-schema.sql) ·
+[시퀀스 창](../flink-pipeline/src/main/java/io/fleetsentinel/pipeline/dedup/SeqWindow.java)
+
+### 9.3 운행 통계와 사건 조회
+
+관제 화면의 **운행 통계**는 차량·시간대별 ODD 이탈 시작, 비계획 정지, 필수 센서 이상,
+상태 신호 미수신을 센다. ODD 지속과 복귀, 장애 해제는 새 사건 수에 포함하지 않는다.
+미수신 사건의 시각은 마지막 유효 상태의 발생 시각이다. `detected_at_ms`는 별도로 보존하며
+사건 상세에서는 같은 `eventId`의 최초 탐지 시각을 사용한다.
+[경보 기록](../api/src/main/java/io/fleetsentinel/api/analytics/OperationalAlertArchive.java) ·
+[사건 조회](../api/src/main/java/io/fleetsentinel/api/analytics/OperationsIncidents.java)
+
+상태 관측 분은 `mission_active`가 0 또는 1인 `fleet_status`를 한 번 이상 관측한 차량·UTC 분의 수다.
+그 분에 값 1을 한 번 이상 관측하면 임무 관측 분에 포함한다. 운행 시간과 가동률 계산에는
+별도의 연속 기록이 필요하다. 운영과 시뮬레이션에서 같은 저장소를 쓰면 두 데이터의 통계가 합쳐진다.
+
+`fleet.alerts`의 별도 Kafka 그룹이 원본 경보를 `operational_alerts_raw`에 기록하고
+적재 실패 시 해당 오프셋을 재시도한다. 원본 경보와 `signals_raw`의 상태 관측은 각각
+증분 Materialized View를 거쳐 `operational_rollup`에 집계 상태로 저장한다.
+경보는 `uniqExactState(event_id)`, 분 관측은 `groupBitmapState`를 사용하므로 재시도 행도
+집계·조회에서 한 건으로 합칠 수 있다. 경보는 수신 후 14일, 집계는 발생일 기준 365일 TTL이고
+집계 행은 발생일 기준 30일 이후 일별로 병합된다. TTL은 백그라운드 머지에서 적용한다.
+[ClickHouse 집계 DDL](../infra/clickhouse/001-schema.sql)
+
+최근 1시간은 분별, 24시간·7일은 시간별, 30일·365일은 일별로 조회한다.
+일별 조회는 병합 전 시간별 행과 일별 행의 집계 상태를 병합한다. 기존 ClickHouse에서는
+`make ch-schema`로 DDL을 적용하고 `make ch-backfill-operations`로 기존 상태 관측을
+재집계할 수 있다. 경보 아카이브는 Kafka에 남아 있는 오프셋을 기준으로 수집한다.
+[운행 통계 쿼리](../api/src/main/java/io/fleetsentinel/api/analytics/OperationsQueries.java) ·
+[재집계 SQL](../infra/clickhouse/backfill-operational-status.sql)
+
+### 9.4 사건 MCAP와 라이브 화면
+
+관제 화면에서 영상을 저장하면 선택한 카메라의 원시 메시지를, 분석 모드에서는 선택 범위의
+카메라·LiDAR·레이더와 이용 가능한 주변 신호·객체를 MCAP로 묶는다. 원본 메시지는 기존
+인코딩으로 복사한다. 분석 파일에 SQLite에서 병합한 `/context/signal`과
+`/context/perception`은 Protobuf이며, 메시지 스키마를 `FileDescriptorSet`으로 내장한다.
+[추출·분석 파일 생성](../exploration/fleetsentinel_ingest/raw_exports.py) ·
+[MCAP 신호 스키마](../exploration/fleetsentinel_ingest/incident_signals.py)
+
+nuScenes 실시간 재생은 위치·자세·속도·가속·IMU·조향·제동·페달·차량 상태 중 선별한 필드를
+원본 MCAP에 채널별 최대 약 20 Hz로 기록하고 급제동 시작 관측을 별도로 남긴다.
+Webots 원본의 `/signals/*`에는 위치·IMU·차량 상태를 JSON으로 적재하고 조향·제동 지령도 남긴다.
+분석 파일은 원본에 이미 포함된 메시지와 선택한 SQLite 관측을 그대로 관측 시각에 배치한다.
+[nuScenes 원본 신호](../exploration/fleetsentinel_ingest/nuscenes_runtime.py) ·
+[Webots 원본 신호](../exploration/fleetsentinel_ingest/webots_runtime.py)
+
+라이브 경로는 WebRTC H.264다. 저장 MCAP의 카메라는 nuScenes의 JPEG 또는 Webots의
+프레임별 BGRA/LZ4 같은 원천 인코딩을 유지한다. 화면은 표시 프레임의 촬영 시각 이전 또는 같은
+시각의 MQTT 신호 중 가장 최근 값을 찾고, 1.5초를 넘으면 빈 값으로 표시한다.
+제동은 Webots의 지령값과 nuScenes의 계측 압력(bar)을 각각의 단위로 표시한다.
+[라이브 신호 규칙](../frontend/src/lib/liveSignals.ts) ·
+[원천별 라이브 신호 단위](../exploration/fleetsentinel_ingest/live_signals.py)
 
 ---
 
 ## 10. 검증
 
-기존 검증 결과와 범위를 요약했다. 측정·MCAP 검증 명령은 [탐색 도구 안내](../exploration/README.md#실행)에 있다.
+아래는 기존 검증 기록이다. 원시 센서와 좌표를 다시 대조하려면 v1.0-mini 데이터가 필요하다. 재현 경로는 [변환·검증 실행 안내](../exploration/README.md#실행)를 따른다.
 
 ### 10.1 좌표 변환
 
-mini 10장면의 좌표가 지도 범위 안에 들어왔고, 거리 보존 오차는 0.014% 이하였다.
-ENU↔WGS84 왕복 오차는 계약 점에서 최대 0.024mm, 원점 1m 이내에서는 약 3mm였다.
-Python·Flink 구현은 624개 좌표의 변환 결과를 대조했다.
+mini 10장면의 좌표가 지도 범위에 들어왔고 거리 보존 오차는 0.014% 이하였다.
+ENU↔WGS84 왕복 오차는 검사 점에서 최대 0.024 mm, 원점 1 m 이내에서는 약 3 mm였다.
+Python과 Flink의 변환 결과를 624개 좌표에서 대조했다.
 
-### 10.2 무손실 보존
+### 10.2 원시 센서 파일 수
 
-`verify_mcap.py`로 MCAP의 원시 센서 파일 수를 원천 `sample_data`와 대조한다.
-기존 검증에서는 scene-0061·0103·0553의 **총 9,197개 파일**이 일치했다.
-대상에는 키프레임과 스윕을 모두 포함한다.
+`verify_mcap.py`의 오프라인 변환본 검증에서 scene-0061·0103·0553의 키프레임과 스윕
+**총 9,197개 파일**이 원천 `sample_data`의 메시지 수와 일치했다. 검증 스크립트는 MCAP의
+인덱스, 중간 구간 읽기, 카메라 JPEG 매직도 검사한다.
+[오프라인 MCAP 검증 코드](../exploration/scripts/verify_mcap.py)
 
-### 10.3 좌표 변환과 박스 축 순서 검증
+### 10.3 박스 축과 점 개수
 
-3D 박스 안의 LiDAR 포인트를 세어 원천 라벨의 `num_lidar_pts`와 대조했다.
-76개 객체에서 **31,911개 포인트**가 일치했다.
+3D 박스 안의 LiDAR 포인트를 원천 주석의 `num_lidar_pts`와 비교했다. 76개 객체에서
+**31,911개 포인트**가 일치했다. 박스 크기의 저장 순서는 `(width, length, height)`이며,
+박스 로컬 x축이 길이 방향이므로 좌표 계산의 반크기는 `(length/2, width/2, height/2)`다.
 
-박스 크기는 `(width, length, height)` 순서다.
-박스 로컬 x축은 길이 방향이므로 좌표 계산의 반크기는 **`(length/2, width/2, height/2)`**를 사용한다.
+### 10.4 추가 검증 범위
 
-### 10.4 추가 검증 항목
-
-- full 데이터셋의 채널별 발생량과 조향각 범위 측정.
-- 나머지 7장면의 좌표 변환·박스 내 포인트 수 대조.
-- 레이더 PCD 디코딩과 좌표 변환 검증.
-
----
-
-## 11. 관련 설계 문서
-
-- **전송 정책과 아키텍처:** [SDD](sdd.md) · [MQTT 전환 설계](mqtt-migration.md).
-- **배치·ACK·로컬 보존:** [MQTT 수집 계약](mqtt-contract.md).
-- **기존 gRPC 경로:** [SDD §3 S-7](sdd.md)의 유지 범위와 복구 계약.
-- **직렬화:** `schemas/*.avsc`의 Avro 정의.
-- **저장 계층:** [ClickHouse 테이블·뷰 DDL](../infra/clickhouse/001-schema.sql).
+- full 데이터셋의 채널별 발생량과 조향각 범위.
+- 나머지 7장면의 박스 내 포인트 수.
+- nuScenes 레이더 PCD의 디코딩과 좌표 변환.
 
 ---
 
 ## 참고
 
-- [nuScenes: A multimodal dataset for autonomous driving (arXiv:1903.11027)](https://arxiv.org/abs/1903.11027)
-- [nuScenes 공식 사이트](https://www.nuscenes.org/) · [스키마 정의](https://github.com/nutonomy/nuscenes-devkit/blob/master/docs/schema_nuscenes.md)
-- [CAN bus 확장](https://github.com/nutonomy/nuscenes-devkit/blob/master/python-sdk/nuscenes/can_bus/README.md)
-- [map_api.py — 지도 원점 좌표](https://github.com/nutonomy/nuscenes-devkit/blob/master/python-sdk/nuscenes/map_expansion/map_api.py)
+- [시스템 설계](sdd.md) · [차량 데이터 수집과 재생](../exploration/README.md)
+- [nuScenes 논문](https://arxiv.org/abs/1903.11027) · [공식 스키마](https://github.com/nutonomy/nuscenes-devkit/blob/master/docs/schema_nuscenes.md)
+- [CAN bus 확장](https://github.com/nutonomy/nuscenes-devkit/blob/master/python-sdk/nuscenes/can_bus/README.md) · [지도 원점 좌표](https://github.com/nutonomy/nuscenes-devkit/blob/master/python-sdk/nuscenes/map_expansion/map_api.py)

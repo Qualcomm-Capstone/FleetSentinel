@@ -14,7 +14,7 @@
 ![React](https://img.shields.io/badge/React-61DAFB?style=flat-square&logo=react&logoColor=black)
 ![Docker](https://img.shields.io/badge/Docker-2496ED?style=flat-square&logo=docker&logoColor=white)
 
-문서: [시스템 설계](docs/sdd.md) · [데이터 설계](docs/data-design.md) · [MQTT 전환 근거](docs/mqtt-migration.md) · [MQTT 수집 계약](docs/mqtt-contract.md)
+문서: [시스템 설계](docs/sdd.md) · [데이터 설계](docs/data-design.md)
 
 ## 배경
 
@@ -29,17 +29,35 @@ Qualcomm 기업 연계 캡스톤 [AutoNotify](https://github.com/Qualcomm-Capsto
 
 세 데이터는 전송량과 메시지 수가 달라 같은 경로로 처리하기 어렵습니다.
 
-1. 원시 센서 데이터는 신호보다 대역폭을 58배 더 사용하지만, 메시지 수는 신호가 8배 많습니다.
+1. nuScenes mini에서 원시 센서 파일은 초당 25.89 MiB, 차량 신호는 초당 약 1,308건 발생합니다.
 2. 원본 연속 업로드는 무선망과 클라우드 비용 부담이 큽니다. 실제 통신망의 수용량을 단정하지 않고 사건·요청 구간을 선택해 업로드합니다.
 
-입력 데이터는 2대의 차량에서 수집됐고, 가장 긴 연속 구간은 약 20초입니다. 이 저장소에서
-기존 재생 실험의 **"차량 N대"는 N개의 동시 스트림**을 뜻합니다. 새 설계의 1,000~10,000대 동시 접속은 별도 목표이며 검증된 수용량이 아닙니다.
+nuScenes mini 표본은 차량 2대에서 수집됐고 연속 구간은 최대 약 20초입니다. 재생 실험에서
+**차량 N대**는 동시 스트림 N개를 뜻합니다. FleetSentinel은 **차량 50~100대 동시 접속**을
+설계 기준으로 삼으며, 이 규모의 수용량은 아직 검증하지 않았습니다.
 
 실측 수치(Hz·크기·형식·채널별 상세)는 [데이터 설계](docs/data-design.md)에 정리했습니다.
+
+## 로컬 시뮬레이션
+
+기본 시뮬레이터는 **Webots R2025a**입니다. 카메라 6대(1600×900, 12Hz),
+32채널 LiDAR 1대(20Hz), Radar 5대(13Hz), GPS·IMU를 사용합니다.
+nuScenes의 센서 구성과 명목 주기를 참고한 합성 장면이며 실측 데이터와 구분합니다.
+
+```sh
+make simulator-demo        # 실제 Webots → 원본 MCAP
+make simulator-test        # 센서·좌표·주기·주행/제동·독립 재생 검증
+make simulator-viewer      # /replay.html에서 볼 RRD 준비
+make simulator-live NODE=/설치된/Node22/bin/node  # Webots → WebRTC·MediaMTX·구간 저장
+```
+
+자세한 실행·센서 차이·시간 계약은 [Webots 문서](exploration/README.md#webots-nuscenes-기준-센서-구성)를 참고합니다.
+기존 nuScenes 파일은 회귀 검증에 사용합니다.
 
 ## 시스템 아키텍처
 
 신호 경로는 **선택적 수집 → SQLite outbox → MQTT → bridge → Kafka**이며 기존 gRPC Ingest도 유지합니다.
+새 신호·인지 레코드, 클립 참조, DLQ, 분석용 MCAP 컨텍스트는 [공통 Protobuf 정의](gateway/src/main/proto/ingest.proto)를 사용합니다.
 하행 정책·클립 요청과 적용 결과는 MQTT로 주고받습니다. 원본 파일은 차량에서 사건·요청 구간을
 선택한 뒤 MQTT 제어와 presigned HTTPS로 업로드합니다. 로컬 구현 단계이며 클라우드 HA·대규모 접속은 검증 전입니다.
 [현재 SDD](docs/sdd.md)에서 구성도와 계층별 책임을 확인할 수 있습니다.
@@ -56,10 +74,10 @@ Qualcomm 기업 연계 캡스톤 [AutoNotify](https://github.com/Qualcomm-Capsto
 
 | 문제 | 해결 |
 |---|---|
-| 대역폭 58배 차이 | **Claim-Check** — 참조만 버스로, 원본은 스토리지로 |
-| 원본 연속 업로드의 비용 | **사건·요청 구간 선택** — 기본 사건 전 10초·후 20초, 비선택 원본 1시간·128 GiB |
+| 원시 센서 발생량 25.89 MiB/s | **Claim-Check** — 참조만 버스로, 원본은 스토리지로 |
+| 원본 연속 업로드의 비용 | **사건·요청 구간 선택** — 기본 사건 전 10초·후 20초 |
 | 원본 업로드 중 장애 | **MQTT 업로드 작업 + 공유 PostgreSQL outbox** — 객체 검증·참조 Kafka ACK 후 차량 pin 해제 |
-| 평시 전량 전송의 처리·저장 비용 | **상황·센서별 선택적 전송 + 크기 제한 배칭** ([전환 근거](docs/mqtt-migration.md)) |
+| 평시 전량 전송의 처리·저장 비용 | **상황·센서별 선택적 전송 + 크기 제한 배칭** ([수집·전송 설계](docs/sdd.md#s-3-선택적-전송과-영속-outbox-기반-배칭)) |
 | 메시지 전송 중단 후 복구 | **MQTT + SQLite outbox + application ACK**, 기존 gRPC WAL/CACK 유지 |
 | 센서 주기가 채널마다 수백 배 다름 | **타임스탬프 3종** + 키프레임 동기화 앵커 |
 | 좌표가 위경도가 아님 | **공식 원점 기반 ENU→WGS84** (§S-5) |
@@ -86,14 +104,14 @@ Qualcomm 기업 연계 캡스톤 [AutoNotify](https://github.com/Qualcomm-Capsto
 
 ## 알려진 한계
 
-현재 범위와 한계는 [SDD §4.2](docs/sdd.md)에 정리했습니다.
+현재 범위와 한계는 [SDD §4.2](docs/sdd.md#42-한계와-운영-전-검증-항목)에 정리했습니다.
 
-- **라이브 관제가 아닙니다.** nuScenes 재생이 대역폭·주기·형식을 재현하지만 실차량 연동은 없습니다.
+- **실차량 연동은 없습니다.** 라이브 데모는 Webots가 생성한 카메라를 사용하며, nuScenes 기록 재생은 별도 회귀 경로입니다. 모든 센서를 켠 실행이 벽시계 실시간 속도를 만족하는지는 측정값으로 판단합니다.
 - **차량 측 보존·복구는 로컬에서 검증했습니다.** 기존 gRPC WAL과 새 MQTT SQLite outbox는 서로 다른 계약입니다. 실제 기기의 전원 손실·디스크 고장·용량 포화 후 미수용 데이터까지 보장하지 않습니다.
 - **대시보드는 기본 실행에서 목업 스트림을 씁니다.** `make dashboard`는 실 API에 연결되지만 Kafka→Flink→API 종단 지연과 복구는 아직 측정하지 않았습니다.
 - **원천이 차량 2대이고 연속 구간이 20초입니다.** "N대"는 동시 스트림 N개이며 실차량 N대가 아닙니다.
 - **클라우드 HA는 미검증입니다.** 기존 Kafka 검증은 단일 호스트의 broker-level failover이며 MQTT는 로컬 단일 브로커입니다. 호스트·존 장애와 대규모 재접속 검증은 남아 있습니다.
-- **원본 보존은 장치 용량에 제한됩니다.** 선택된 미확인 파일은 자동 만료하지 않으며, spool이 가득 차면 새 원본 수용을 중단합니다. 1시간·128 GiB는 원천 발생량에 따른 프로젝트 기본값입니다.
+- **원본 보존은 장치 용량에 제한됩니다.** 선택된 미확인 파일은 업로드 완료를 확인할 때까지 보존하며, spool이 가득 차면 새 원본 수용을 중단합니다. 일반 MQTT 수집기의 기본 보존 한도는 1시간·128 GiB이며, nuScenes 재생과 Webots 데모의 기본 용량은 2 GiB입니다.
 - **3D 박스는 nuScenes 주석입니다.** 대시보드가 재생하는 객체 위치는 차량에서 계산한 값이 아니며 관제 화면의 주변 상황 표시에만 사용합니다.
 - **레이더 페이로드 미해석** — `.pcd`를 MCAP에 싣기만 하고 파싱·시각화는 미구현입니다.
 
@@ -106,7 +124,6 @@ FleetSentinel/
 ├── gateway/          # (Java) MQTT 원본 업로드 제어·PostgreSQL outbox·기존 gRPC 수집
 ├── flink-pipeline/   # (Java) dedup·검증·좌표 파생·ODD 이탈 판정
 ├── infra/            # docker-compose (Kafka ×3 · Flink · ClickHouse · PostgreSQL · MinIO)
-├── schemas/          # Avro 스키마
 ├── scripts/          # 인프라 스모크 · Kafka HA 데모
 └── docs/             # 설계 문서
 ```
@@ -116,8 +133,6 @@ FleetSentinel/
 | 문서 | 무엇이 있는가 |
 |---|---|
 | [`docs/sdd.md`](docs/sdd.md) | 현재 시스템 설계 — 선택적 수집·명령·저장 확인, 대안과 운영 전 검증 범위 |
-| [`docs/mqtt-migration.md`](docs/mqtt-migration.md) | 기존 설계와의 차이 → MQTT 선택 근거 → 운영 책임과 트레이드오프 |
-| [`docs/mqtt-contract.md`](docs/mqtt-contract.md) | 수집 정책·ACK·명령 계약과 전환 시 보존 조건 |
 | [`docs/data-design.md`](docs/data-design.md) | 실측 수치·필드 계약·시간/좌표 계약 |
 | [`k8s/README.md`](k8s/README.md) | 로컬 Kubernetes 배포와 인증서·접속 설정 |
 

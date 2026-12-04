@@ -14,7 +14,7 @@ states in a fleet console.
 ![React](https://img.shields.io/badge/React-61DAFB?style=flat-square&logo=react&logoColor=black)
 ![Docker](https://img.shields.io/badge/Docker-2496ED?style=flat-square&logo=docker&logoColor=white)
 
-Docs (Korean): [System Design](docs/sdd.md) · [Data Design](docs/data-design.md) · [MQTT Migration](docs/mqtt-migration.md) · [MQTT Collection Contract](docs/mqtt-contract.md)
+Docs (Korean): [System Design](docs/sdd.md) · [Data Design](docs/data-design.md)
 
 ## Background
 
@@ -29,11 +29,12 @@ Data from a single autonomous vehicle includes **signals** (CAN, IMU, steering),
 
 These data types have different transfer sizes and message rates, so they use separate paths.
 
-1. Raw sensor data uses 58× more bandwidth than signals, while signals produce 8× more messages.
+1. In nuScenes mini, raw sensor files total 25.89 MiB/s and vehicle signals produce about 1,308 records/s.
 2. Continuous raw uploads increase network and cloud costs; event- and request-based uploads limit the selected data.
 
-The input data was collected from **2 vehicles**, and the longest continuous stretch is about
-20 seconds. In this repository, **"N vehicles" means N concurrent streams**.
+The nuScenes mini sample comes from **two vehicles**, with continuous stretches of up to about
+20 seconds. In replay tests, **N vehicles means N concurrent streams**. FleetSentinel is designed
+for **50–100 concurrently connected vehicles**. Capacity at that scale remains unverified.
 
 Measured figures (rates, sizes, formats, and per-channel detail) are listed in [Data Design](docs/data-design.md).
 
@@ -56,8 +57,8 @@ hardware drivers and automatic clip requests from Flink alerts remain outside th
 
 | Problem | Solution |
 |---|---|
-| 58× bandwidth asymmetry | **Claim-Check** — references on the bus, payloads in storage |
-| Continuous raw-upload cost | **Event/request-based clips** — 10 seconds before and 20 seconds after an event; unselected raw history defaults to 1 hour / 128 GiB |
+| Raw sensor data at 25.89 MiB/s | **Claim-Check** — references on the bus, payloads in storage |
+| Continuous raw-upload cost | **Event/request-based clips** — 10 seconds before and 20 seconds after an event |
 | Interrupted raw uploads | **MQTT upload jobs + shared PostgreSQL outbox** — release local pins after object verification and reference Kafka ACK |
 | Recovery after an interrupted upload | **MQTT + SQLite outbox + application ACK**, with legacy gRPC WAL/CACK retained |
 | Sensor rates span hundreds-fold | **Three timestamps** + keyframe synchronization anchor |
@@ -85,14 +86,14 @@ storage. The two paths are connected by the clip ID and `blob_uri`.
 
 ## Known Limitations
 
-Current scope and limitations are listed in [SDD §4.2](docs/sdd.md).
+Current scope and limitations are listed in [SDD §4.2](docs/sdd.md#42-한계와-운영-전-검증-항목).
 
 - **Not live monitoring.** nuScenes replay reproduces bandwidth, cadence, and format, but there is no real-vehicle integration.
 - **Recovery is locally tested.** Legacy gRPC WAL and MQTT SQLite outbox have separate contracts. Real-device power loss, disk failures and inputs not yet durably accepted need additional validation.
 - **The console uses a mock stream by default.** `make dashboard` connects it to the real API, but Kafka→Flink→API latency and recovery have not been measured end to end.
 - **The source is 2 vehicles with a 20-second continuity ceiling.** "N vehicles" means N concurrent streams, not N distinct real vehicles.
 - **Cloud HA is unverified.** Kafka broker-level failover was tested on one host; MQTT uses a single local broker. Host/zone failures and mass reconnection remain open.
-- **Raw retention is capacity-limited.** Selected, unconfirmed files never expire automatically. A full spool blocks new raw input. The 1-hour / 128-GiB defaults are project choices based on the measured source rate.
+- **Raw retention is capacity-limited.** Selected files are retained until upload completion is confirmed. A full spool blocks new raw input. The general MQTT collector defaults to a 1-hour retention limit and a 128 GiB spool. The nuScenes replay and Webots demo default to 2 GiB.
 - **3D boxes come from nuScenes annotations.** They are not produced by the vehicle and are used only to show surrounding objects in the dashboard.
 - **Radar payloads unparsed** — `.pcd` files are stored in MCAP but not decoded or visualized.
 
@@ -105,7 +106,6 @@ FleetSentinel/
 ├── gateway/          # (Java) MQTT raw upload control, PostgreSQL outbox and legacy gRPC Ingest
 ├── flink-pipeline/   # (Java) dedup, validation, coordinate derivation, ODD detection
 ├── infra/            # docker-compose (Kafka ×3, Flink, ClickHouse, PostgreSQL, MinIO)
-├── schemas/          # canonical Avro schemas
 ├── scripts/          # infra smoke tests · Kafka HA demo
 └── docs/             # design documents
 ```
@@ -136,7 +136,7 @@ Use `make mqtt-test` for collection policy, durability, ACK and command tests,
 and `make flink-test` for Flink regressions.
 
 Python dependencies and installation constraints are listed in [exploration](exploration/README.md).
-See [SDD §6](docs/sdd.md) for validation scope and limitations.
+See [SDD §6](docs/sdd.md#6-관측과-검증) for validation scope and limitations.
 
 ## License
 
