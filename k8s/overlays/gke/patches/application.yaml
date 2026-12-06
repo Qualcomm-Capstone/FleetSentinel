@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: fleet-config, namespace: fleetsentinel}
+data:
+  CLICKHOUSE_URL: jdbc:ch://flink-validation:8123/fleet
+  MINIO_ENDPOINT: null
+  MINIO_BUCKET_RAW: null
+  OBJECT_STORE_PRESIGN_ENDPOINT: null
+  CLIP_DB_URL: null
+  CLIP_MQTT_URI: null
+  FLINK_CHECKPOINT_DIR: null
+  RECORD_PARTITIONS: "3"
+  ALERT_PARTITIONS: "1"
+  REPLICATION_FACTOR: "3"
+  MIN_ISR: "2"

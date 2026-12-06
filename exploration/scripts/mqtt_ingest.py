@@ -104,6 +104,9 @@ def main():
             edge_runtime = EdgeRuntime(collector, connection, samples)
         elif args.role == "bridge":
             resource = KafkaWriter(args.bootstrap)
+            if os.getenv("FLEET_BRIDGE_METRICS_PORT"):
+                from fleetsentinel_ingest.bridge_observability import ObservedWriter
+                resource = ObservedWriter(resource, connection, int(os.environ["FLEET_BRIDGE_METRICS_PORT"]))
             bridge = Bridge(resource, connection.publish, topic=args.topic)
             receive = bridge.receive
         else:

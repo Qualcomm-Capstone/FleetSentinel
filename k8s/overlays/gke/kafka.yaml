@@ -1,0 +1,34 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: kafka, namespace: fleetsentinel}
+spec:
+  template:
+    spec:
+      securityContext: {fsGroup: 1000}
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector: {matchLabels: {app: kafka}}
+              topologyKey: kubernetes.io/hostname
+      containers:
+        - name: kafka
+          image: LAB_REPO/kafka:LAB_TAG
+          resources: {requests: {cpu: 300m, memory: 1536Mi}, limits: {memory: 3Gi}}
+          ports:
+            - {name: metrics, containerPort: 9404}
+          env:
+            - {name: KAFKA_HEAP_OPTS, value: "-Xms768m -Xmx768m"}
+            - {name: KAFKA_OPTS, value: "-javaagent:/opt/jmx.jar=9404:/etc/jmx/jmx.yaml"}
+            - {name: KAFKA_AUTO_CREATE_TOPICS_ENABLE, value: "false"}
+            - {name: KAFKA_LOG_RETENTION_HOURS, value: "24"}
+            - {name: KAFKA_LOG_RETENTION_BYTES, value: "1073741824"}
+            - {name: KAFKA_LOG_SEGMENT_BYTES, value: "134217728"}
+          volumeMounts:
+            - {name: jmx, mountPath: /etc/jmx}
+      volumes:
+        - {name: jmx, configMap: {name: kafka-metrics}}
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: 15Gi}}

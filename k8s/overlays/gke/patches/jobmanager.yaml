@@ -1,0 +1,17 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: flink-jobmanager, namespace: fleetsentinel}
+spec:
+  strategy: {type: Recreate}
+  template:
+    spec:
+      serviceAccountName: flink
+      containers:
+        - name: jobmanager
+          resources: {requests: {cpu: 250m, memory: 1536Mi}, limits: {memory: 2Gi}}
+          ports:
+            - {name: metrics, containerPort: 9249}
+          env:
+            - {name: ENABLE_BUILT_IN_PLUGINS, value: flink-gs-fs-hadoop-2.0.0.jar}
+            - {name: AWS_ACCESS_KEY_ID, $patch: delete}
+            - {name: AWS_SECRET_ACCESS_KEY, $patch: delete}

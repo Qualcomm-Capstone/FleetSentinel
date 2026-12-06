@@ -1,0 +1,99 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: alloy}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: kube-state-metrics}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: fleet-lab-observe}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: fleet-lab-logs}
+rules:
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: alloy}
+spec:
+  internalTrafficPolicy: Local
+  selector: {app: alloy}
+  ports: [{name: otlp, port: 4318}]
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata: {name: alloy}
+spec:
+  selector: {matchLabels: {app: alloy}}
+  template:
+    metadata: {labels: {app: alloy}}
+    spec:
+      serviceAccountName: alloy
+      containers:
+        - name: alloy
+          image: grafana/alloy:v1.10.2
+          args: [run, /etc/fleet/config.alloy, --storage.path=/wal, --server.http.listen-addr=0.0.0.0:12345, --disable-reporting]
+          env:
+            - name: NODE_NAME
+              valueFrom: {fieldRef: {fieldPath: spec.nodeName}}
+          ports:
+            - {name: metrics, containerPort: 12345}
+            - {name: otlp, containerPort: 4318}
+          readinessProbe: {httpGet: {port: metrics, path: /-/ready}}
+          resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {memory: 1Gi}}
+          volumeMounts:
+            - {name: conf, mountPath: /etc/fleet}
+            - {name: proc, mountPath: /host/proc, readOnly: true}
+            - {name: sys, mountPath: /host/sys, readOnly: true}
+            - {name: wal, mountPath: /wal}
+      volumes:
+        - {name: conf, configMap: {name: alloy}}
+        - {name: proc, hostPath: {path: /proc, type: Directory}}
+        - {name: sys, hostPath: {path: /sys, type: Directory}}
+        - {name: wal, emptyDir: {sizeLimit: 1Gi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: kube-state-metrics}
+spec:
+  replicas: 1
+  selector: {matchLabels: {app: kube-state-metrics}}
+  template:
+    metadata: {labels: {app: kube-state-metrics}}
+    spec:
+      serviceAccountName: kube-state-metrics
+      containers:
+        - name: state
+          image: registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.15.0
+          args:
+            - --resources=pods,nodes
+            - --namespaces=fleetsentinel,observability,kube-system
+            - --metric-allowlist=kube_node_info,kube_node_status_condition,kube_pod_info,kube_pod_status_ready,kube_pod_status_phase,kube_pod_container_status_restarts_total,kube_pod_container_resource_requests,kube_pod_start_time,kube_pod_deletion_timestamp,kube_pod_container_status_waiting_reason
+          ports: [{name: metrics, containerPort: 8080}]
+          resources: {requests: {cpu: 50m, memory: 96Mi}, limits: {memory: 256Mi}}
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: fleet-lab-nodes}
+rules:
+  - apiGroups: [""]
+    resources: [nodes]
+    verbs: [list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: fleet-lab-nodes}
+subjects:
+  - {kind: ServiceAccount, name: kube-state-metrics, namespace: observability}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: fleet-lab-nodes}

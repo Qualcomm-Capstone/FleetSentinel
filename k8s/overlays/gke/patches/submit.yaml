@@ -1,0 +1,20 @@
+apiVersion: batch/v1
+kind: Job
+metadata: {name: flink-submit-pipelines, namespace: fleetsentinel}
+spec:
+  activeDeadlineSeconds: 300
+  template:
+    spec:
+      serviceAccountName: flink
+      volumes: null
+      containers:
+        - name: submit
+          image: LAB_REPO/flink:LAB_TAG
+          volumeMounts: null
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              for pipeline in Alert Storage; do
+                flink run -d -p 2 -m flink-jobmanager:8081 -c io.fleetsentinel.pipeline.${pipeline}Pipeline /jobs/flink-pipeline.jar
+              done

@@ -13,8 +13,8 @@ from pathlib import Path
 from confluent_kafka import Consumer, Producer, TopicPartition
 from ingest_pb2 import VehicleSignal
 
-BROKER = "kafka-0.kafka:9092"
-TOPIC = "fleet.alerts"
+BROKER = os.environ["KAFKA_BOOTSTRAP"]
+TOPIC = os.environ["KAFKA_TOPIC_ALERTS"]
 TYPES = ("ODD_EXITED", "ODD_RETURNED")
 DELAY = Path("/tmp/insert-delay")
 
@@ -22,7 +22,7 @@ DELAY = Path("/tmp/insert-delay")
 def stored(run):
     sql = f"SELECT vehicle_id, seq FROM fleet.signals_raw FINAL WHERE boot_id='{run}' FORMAT TabSeparated"
     req = urllib.request.Request(
-        "http://clickhouse:8123/",
+        os.environ["CLICKHOUSE_HTTP_URL"],
         sql.encode(),
         {
             "X-ClickHouse-User": os.environ["CH_USER"],
@@ -36,7 +36,7 @@ def stored(run):
         }
 
 
-def main(mode, seconds, rate):
+def main(mode, seconds, rate, signal_restart=False):
     run = uuid.uuid4().hex
     producer = Producer({"bootstrap.servers": BROKER, "client.id": "flink-validation"})
     consumer = Consumer({"bootstrap.servers": BROKER, "group.id": run, "enable.auto.commit": False})
@@ -61,7 +61,7 @@ def main(mode, seconds, rate):
             "kind": "RECORD_KIND_SIGNAL",
         }
         producer.produce(
-            "telemetry.records",
+            os.environ["KAFKA_TOPIC_RECORDS"],
             value=signal.SerializeToString(),
             key=v,
             headers=headers,
@@ -86,10 +86,14 @@ def main(mode, seconds, rate):
     vehicles = [run[:8] + "-" + str(i) for i in range(10)]
     try:
         for tick in range(seconds):
-            if mode == "delay" and tick == seconds // 3:
+            if mode == "delay" and seconds // 3 <= tick < 2 * seconds // 3:
                 DELAY.touch()
-            if tick == 2 * seconds // 3:
+            if mode == "delay" and tick == 2 * seconds // 3:
                 DELAY.unlink(missing_ok=True)
+            if mode == "restart" and signal_restart and tick == 32:
+                if producer.flush(3) or errors:
+                    raise RuntimeError("Delivery failed before disruption")
+                print("READY_FOR_RESTART", flush=True)
             start = time.time_ns() // 1000
             # One genuine in/out/in sequence per vehicle, followed by late, history and duplicate.
             for v in vehicles:
@@ -153,7 +157,8 @@ def main(mode, seconds, rate):
                 matched_since = None
             time.sleep(0.25)
     finally:
-        DELAY.unlink(missing_ok=True)
+        if mode == "delay":
+            DELAY.unlink(missing_ok=True)
         consumer.close()
     counts = lambda values: Counter((v, *e) for v, events in values.items() for e in events)
     exp, obs = counts(expected), counts(actual)
@@ -210,9 +215,13 @@ def main(mode, seconds, rate):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["steady", "delay", "restart"])
+    parser.add_argument("--signal-restart", action="store_true")
     parser.add_argument("--seconds", type=int, default=75)
     parser.add_argument("--rate", type=int, default=600)
     args = parser.parse_args()
     if args.rate <= 0 or args.seconds < (67 if args.mode == "restart" else 63):
         parser.error("use a positive rate and enough seconds to include the final exit and return")
-    raise SystemExit(0 if main(args.mode, args.seconds, args.rate) else 1)
+    import fcntl
+    lock = Path("/tmp/validation.lock").open("a")
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    raise SystemExit(0 if main(args.mode, args.seconds, args.rate, args.signal_restart) else 1)

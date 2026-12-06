@@ -15,6 +15,14 @@ spec:
             - {name: sql, containerPort: 8123}
           readinessProbe: {tcpSocket: {port: sql}}
           env:
+            - name: KAFKA_BOOTSTRAP
+              valueFrom: {configMapKeyRef: {name: fleet-config, key: KAFKA_BOOTSTRAP}}
+            - name: KAFKA_TOPIC_ALERTS
+              valueFrom: {configMapKeyRef: {name: fleet-config, key: KAFKA_TOPIC_ALERTS}}
+            - name: KAFKA_TOPIC_RECORDS
+              valueFrom: {configMapKeyRef: {name: fleet-config, key: KAFKA_TOPIC_RECORDS}}
+            - name: CLICKHOUSE_HTTP_URL
+              valueFrom: {configMapKeyRef: {name: fleet-config, key: CLICKHOUSE_HTTP_URL}}
             - name: CH_USER
               valueFrom: {secretKeyRef: {name: fleet-secrets, key: CLICKHOUSE_USER}}
             - name: CH_PASSWORD

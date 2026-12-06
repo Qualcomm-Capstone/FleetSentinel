@@ -16,6 +16,7 @@ data:
   # 배포 시 차량이 접근할 수 있는 HTTPS S3 주소로 교체한다.
   OBJECT_STORE_PRESIGN_ENDPOINT: https://objects.fleetsentinel.invalid
   MINIO_BUCKET_RAW: fleet-raw
+  CLICKHOUSE_HTTP_URL: http://clickhouse:8123/
   CLICKHOUSE_URL: jdbc:ch://clickhouse:8123/fleet
   CLIP_MQTT_URI: ssl://mqtt:8883
   CLIP_DB_URL: jdbc:postgresql://postgres:5432/fleetsentinel

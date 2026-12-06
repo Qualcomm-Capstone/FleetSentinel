@@ -1,0 +1,27 @@
+apiVersion: batch/v1
+kind: Job
+metadata: {name: kafka-topics, namespace: fleetsentinel}
+spec:
+  activeDeadlineSeconds: 480
+  template:
+    spec:
+      containers:
+        - name: topics
+          envFrom:
+            - configMapRef: {name: fleet-config}
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              topics() {
+                /opt/kafka/bin/kafka-topics.sh --bootstrap-server "$KAFKA_BOOTSTRAP" "$@"
+              }
+              until topics --list >/dev/null 2>&1; do sleep 5; done
+              create() {
+                topics --create --if-not-exists --topic "$1" --partitions "$2" \
+                  --replication-factor "$REPLICATION_FACTOR" --config "min.insync.replicas=$MIN_ISR" \
+                  --config unclean.leader.election.enable=false
+              }
+              create "$KAFKA_TOPIC_RECORDS" "$RECORD_PARTITIONS"
+              create "$KAFKA_TOPIC_DLQ" "$RECORD_PARTITIONS"
+              create "$KAFKA_TOPIC_ALERTS" "$ALERT_PARTITIONS"

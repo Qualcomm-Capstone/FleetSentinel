@@ -1,0 +1,16 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: flink-taskmanager, namespace: fleetsentinel}
+spec:
+  replicas: 2
+  strategy: {type: Recreate}
+  template:
+    spec:
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector: {matchLabels: {component: taskmanager}}
+              topologyKey: kubernetes.io/hostname
+      containers:
+        - name: taskmanager
+          resources: {requests: {cpu: 700m, memory: 3Gi}, limits: {memory: 4Gi}}

@@ -1,0 +1,13 @@
+{
+  "region": "asia-northeast3",
+  "zoneSuffix": "a",
+  "cluster": "fleet-stream-lab",
+  "grafana": 13000,
+  "forwards": {
+    "mimir": ["observability", 19009, 9009],
+    "loki": ["observability", 13100, 3100],
+    "tempo": ["observability", 13200, 3200],
+    "flink-jobmanager": ["fleetsentinel", 18081, 8081],
+    "mqtt": ["fleetsentinel", 18883, 8883]
+  }
+}

@@ -1,0 +1,29 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: tcp-observer}
+spec:
+  template:
+    metadata:
+      labels: {fleet.io/observer: "true"}
+    spec:
+      containers:
+        - name: tcp-flow
+          image: python:3.12-slim
+          command: ["python", "-B", "/observer/tcp_flow.py"]
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+            seccompProfile: {type: RuntimeDefault}
+          env:
+            - name: RECEIVER
+              valueFrom: {fieldRef: {fieldPath: "metadata.labels['app']"}}
+            - name: POD_UID
+              valueFrom: {fieldRef: {fieldPath: metadata.uid}}
+          ports: [{name: flow-metrics, containerPort: 9417}]
+          volumeMounts: [{name: tcp-observer, mountPath: /observer, readOnly: true}]
+          resources: {requests: {cpu: 10m, memory: 24Mi}, limits: {cpu: 100m, memory: 64Mi}}
+      volumes:
+        - {name: tcp-observer, configMap: {name: tcp-observer}}

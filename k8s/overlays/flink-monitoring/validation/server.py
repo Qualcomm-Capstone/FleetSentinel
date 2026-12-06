@@ -1,10 +1,22 @@
 """Local validation Pod: scrape the last finished run and delay sink responses on demand."""
 
 import asyncio
+import os
+import time
+from urllib.parse import urlsplit
 from pathlib import Path
 
 RESULT = Path("/tmp/validation.prom")
 DELAY = Path("/tmp/insert-delay")
+
+
+def delay_active():
+    # A killed producer cannot refresh its short lease.
+    try:
+        age = time.time() - DELAY.stat().st_mtime
+        return 0 <= age < 4
+    except FileNotFoundError:
+        return False
 
 
 async def metrics(reader, writer):
@@ -20,7 +32,7 @@ async def metrics(reader, writer):
 
 async def pipe(reader, writer, downstream):
     while data := await reader.read(65536):
-        if downstream and DELAY.exists():
+        if downstream and delay_active():
             await asyncio.sleep(2)
         writer.write(data)
         await writer.drain()
@@ -30,7 +42,8 @@ async def proxy(reader, client):
     remote = None
     tasks = []
     try:
-        upstream, remote = await asyncio.open_connection("clickhouse", 8123)
+        target = urlsplit(os.environ["CLICKHOUSE_HTTP_URL"])
+        upstream, remote = await asyncio.open_connection(target.hostname, target.port)
         tasks = [
             asyncio.create_task(pipe(reader, remote, False)),
             asyncio.create_task(pipe(upstream, client, True)),

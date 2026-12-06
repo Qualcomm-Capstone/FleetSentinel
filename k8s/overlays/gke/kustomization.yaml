@@ -1,0 +1,63 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: fleetsentinel
+resources:
+  - ../../base/namespace.yaml
+  - ../../base/configmap.yaml
+  - ../../base/kafka.yaml
+  - ../../base/mqtt.yaml
+  - ../../base/mqtt-bridge.yaml
+  - ../../base/clickhouse.yaml
+  - ../../base/flink.yaml
+  - ../../../infra/mqtt
+  - ../flink-monitoring/validation.yaml
+  - identity.yaml
+  - network.yaml
+configMapGenerator:
+  - name: tcp-observer
+    files: [tcp_flow.py, ports.json]
+  - name: clickhouse-schema
+    files: [../../../infra/clickhouse/001-schema.sql]
+  - name: ch-prom
+    files: [prometheus.xml]
+  - name: kafka-metrics
+    files: [jmx.yaml]
+images:
+  - name: fleetsentinel/mqtt-bridge
+    newName: LAB_REPO/bridge
+    newTag: LAB_TAG
+  - name: fleetsentinel/flink-validation
+    newName: LAB_REPO/validation
+    newTag: LAB_TAG
+patches:
+  - path: kafka.yaml
+  - path: clickhouse.yaml
+  - path: taskmanager.yaml
+  - path: bridge.yaml
+  - path: patches/application.yaml
+  - path: patches/jobmanager.yaml
+  - path: patches/taskmanager.yaml
+  - path: patches/submit.yaml
+  - path: patches/mqtt.yaml
+  - path: patches/validation.yaml
+  - path: patches/topics.yaml
+  - target: {kind: ConfigMap, name: flink-config}
+    patch: |-
+      - op: replace
+        path: /data/FLINK_PROPERTIES
+        value: |
+          jobmanager.rpc.address: flink-jobmanager
+          jobmanager.memory.process.size: 1536m
+          taskmanager.memory.process.size: 3072m
+          taskmanager.numberOfTaskSlots: 2
+          parallelism.default: 2
+          execution.checkpointing.dir: LAB_BUCKET/flink
+          execution.checkpointing.savepoint-dir: LAB_BUCKET/savepoints
+          state.backend.type: hashmap
+          metrics.reporter.prom.factory.class: org.apache.flink.metrics.prometheus.PrometheusReporterFactory
+          metrics.reporter.prom.port: 9249
+  - target: {kind: Service, name: flink-jobmanager}
+    patch: |-
+      - {op: add, path: /spec/ports/-, value: {name: blob, port: 6124}}
+  - path: patches/observer.yaml
+    target: {kind: "StatefulSet|Deployment", name: "kafka|mqtt|clickhouse|flink-validation|flink-jobmanager"}

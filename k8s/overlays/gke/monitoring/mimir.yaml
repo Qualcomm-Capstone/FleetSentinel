@@ -1,0 +1,41 @@
+multitenancy_enabled: false
+usage_stats:
+  enabled: false
+server:
+  http_listen_port: 9009
+common:
+  storage:
+    backend: filesystem
+    filesystem:
+      dir: /data/store
+blocks_storage:
+  backend: filesystem
+  filesystem:
+    dir: /data/blocks
+  tsdb:
+    dir: /data/tsdb
+  bucket_store:
+    sync_dir: /data/sync
+ingester:
+  ring:
+    replication_factor: 1
+    kvstore:
+      store: inmemory
+store_gateway:
+  sharding_ring:
+    replication_factor: 1
+compactor:
+  data_dir: /data/compactor
+ruler:
+  rule_path: /data/ruler
+  evaluation_interval: 5s
+  poll_interval: 15s
+ruler_storage:
+  backend: local
+  local:
+    directory: /rules
+limits:
+  ruler_evaluation_delay_duration: 5s
+  compactor_blocks_retention_period: 72h
+  ingestion_rate: 30000
+  ingestion_burst_size: 60000

@@ -1,0 +1,7 @@
+{
+  "flink": [6123],
+  "mqtt": [8883],
+  "kafka": [9092, 9093],
+  "flink-validation": [8123],
+  "clickhouse": [8123, 9000]
+}

@@ -42,18 +42,8 @@ else:
     raise SystemExit("Both jobs must have parallelism two and two completed checkpoints")
 CHECK_JOBS
 for mode in steady delay restart; do
-  if [[ "$mode" == restart ]]; then
-    # Remove only one test TaskManager while the producer continues sending.
-    (sleep 32
-     pod=$("${k[@]}" get pod -l app=flink,component=taskmanager -o jsonpath='{.items[0].metadata.name}')
-     "${k[@]}" delete pod "$pod" --wait=false) > "$dir/restart.log" &
-    fault=$!
-  fi
-  "${k[@]}" exec deploy/flink-validation -- python campaign.py "$mode" --rate "$rate" > "$dir/$mode.pending" &
-  campaign=$!
   status=0
-  wait "$campaign" || status=$?
-  if [[ "$mode" == restart ]]; then wait "$fault"; fi
+  python3 "$(dirname "$0")/validation/run.py" "$mode" "$rate" "${k[@]}" > "$dir/$mode.pending" || status=$?
   if [[ -s "$dir/$mode.pending" ]]; then
     mv "$dir/$mode.pending" "$dir/$mode.json"
   fi

@@ -83,7 +83,7 @@ spec:
             - name: CH_USER
               valueFrom:
                 secretKeyRef: {name: fleet-secrets, key: CLICKHOUSE_USER}
-            - name: CH_PASSWORD
+            - name: CLICKHOUSE_PASSWORD
               valueFrom:
                 secretKeyRef: {name: fleet-secrets, key: CLICKHOUSE_PASSWORD}
           command:
@@ -92,11 +92,11 @@ spec:
             - |
               set -e
               until clickhouse-client --host clickhouse --user "$CH_USER" \
-                    --password "$CH_PASSWORD" -q "SELECT 1" >/dev/null 2>&1; do
+                    -q "SELECT 1" >/dev/null 2>&1; do
                 echo "clickhouse 대기..."; sleep 5
               done
               clickhouse-client --host clickhouse --user "$CH_USER" \
-                --password "$CH_PASSWORD" --multiquery < /schema/001-schema.sql
+                --multiquery < /schema/001-schema.sql
               echo "스키마 적용 완료"
           volumeMounts:
             - name: schema

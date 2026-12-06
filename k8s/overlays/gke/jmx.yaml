@@ -1,0 +1,17 @@
+lowercaseOutputName: true
+includeObjectNames:
+  - "kafka.server:type=BrokerTopicMetrics,*"
+  - "kafka.server:type=ReplicaManager,*"
+  - "kafka.cluster:type=Partition,*"
+rules:
+  - pattern: 'kafka.server<type=BrokerTopicMetrics, name=MessagesInPerSec, topic=(.+)><>Count'
+    name: fleet_kafka_messages_total
+    labels: {topic: "$1"}
+    type: COUNTER
+  - pattern: 'kafka.server<type=ReplicaManager, name=UnderReplicatedPartitions><>Value'
+    name: fleet_kafka_under_replicated
+    type: GAUGE
+  - pattern: 'kafka.cluster<type=Partition, name=InSyncReplicasCount, topic=([^,]+), partition=(.+)><>Value'
+    name: fleet_kafka_isr
+    labels: {topic: "$1", partition: "$2"}
+    type: GAUGE

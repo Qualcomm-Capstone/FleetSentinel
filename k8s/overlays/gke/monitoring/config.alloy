@@ -1,0 +1,109 @@
+discovery.kubernetes "local" {
+  role = "pod"
+  namespaces {
+    names = ["fleetsentinel", "observability"]
+  }
+  selectors {
+    role  = "pod"
+    field = "spec.nodeName=" + sys.env("NODE_NAME")
+  }
+}
+
+discovery.relabel "targets" {
+  targets = discovery.kubernetes.local.targets
+  rule {
+    source_labels = ["__meta_kubernetes_pod_phase"]
+    regex = "Running"
+    action = "keep"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_namespace"]
+    target_label = "namespace"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_pod_name"]
+    target_label = "pod"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_pod_node_name"]
+    target_label = "node"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_pod_label_app"]
+    target_label = "job"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_pod_container_name"]
+    target_label = "container"
+  }
+}
+
+discovery.relabel "metrics" {
+  targets = discovery.relabel.targets.output
+  rule {
+    source_labels = ["__meta_kubernetes_pod_container_port_name"]
+    regex = "metrics|flow-metrics"
+    action = "keep"
+  }
+}
+
+prometheus.scrape "pods" {
+  targets = discovery.relabel.metrics.output
+  scrape_interval = "5s"
+  scrape_timeout = "4s"
+  forward_to = [prometheus.remote_write.mimir.receiver]
+}
+
+prometheus.exporter.unix "node" {
+  rootfs_path = "/host"
+  procfs_path = "/host/proc"
+  sysfs_path = "/host/sys"
+  set_collectors = ["cpu","meminfo","diskstats","filesystem","loadavg","netdev"]
+}
+
+prometheus.scrape "node" {
+  targets = prometheus.exporter.unix.node.targets
+  scrape_interval = "15s"
+  forward_to = [prometheus.relabel.node.receiver]
+}
+prometheus.relabel "node" {
+  forward_to = [prometheus.remote_write.mimir.receiver]
+  rule {
+    target_label = "node"
+    replacement = sys.env("NODE_NAME")
+  }
+  rule {
+    target_label = "instance"
+    replacement = sys.env("NODE_NAME")
+  }
+}
+
+prometheus.remote_write "mimir" {
+  endpoint {
+    url = "http://mimir:9009/api/v1/push"
+  }
+}
+
+loki.source.kubernetes "pods" {
+  targets = discovery.relabel.targets.output
+  forward_to = [loki.write.local.receiver]
+}
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}
+
+otelcol.receiver.otlp "bridge" {
+  http {
+    endpoint = "0.0.0.0:4318"
+  }
+  output {
+    traces = [otelcol.exporter.otlphttp.tempo.input]
+  }
+}
+otelcol.exporter.otlphttp "tempo" {
+  client {
+    endpoint = "http://tempo:4318"
+  }
+}

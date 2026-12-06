@@ -1,0 +1,20 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: clickhouse, namespace: fleetsentinel}
+spec:
+  template:
+    spec:
+      containers:
+        - name: clickhouse
+          resources: {requests: {cpu: 600m, memory: 4Gi}, limits: {memory: 9Gi}}
+          ports:
+            - {name: metrics, containerPort: 9363}
+          volumeMounts:
+            - {name: prom, mountPath: /etc/clickhouse-server/config.d/prometheus.xml, subPath: prometheus.xml}
+      volumes:
+        - {name: prom, configMap: {name: ch-prom}}
+  volumeClaimTemplates:
+    - metadata: {name: data}
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: {requests: {storage: 50Gi}}
