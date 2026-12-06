@@ -16,24 +16,25 @@
 set -euo pipefail
 
 COMPOSE="${COMPOSE:-docker compose -f infra/docker-compose.yml}"
-KT="/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092"
+kafka_topics() {
+  $COMPOSE exec -T kafka1 /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 "$@"
+}
 
 create_topic() {
   local name="$1" parts="$2"
-  if $COMPOSE exec -T kafka1 sh -c "$KT --describe --topic $name" >/dev/null 2>&1; then
+  if kafka_topics --describe --topic "$name" >/dev/null 2>&1; then
     echo "  = topic exists: $name"
   else
-    $COMPOSE exec -T kafka1 sh -c \
-      "$KT --create --topic $name --partitions $parts --replication-factor 3 \
-       --config min.insync.replicas=2 --config unclean.leader.election.enable=false"
+    kafka_topics --create --topic "$name" --partitions "$parts" --replication-factor 3 \
+      --config min.insync.replicas=2 --config unclean.leader.election.enable=false
     echo "  + created: $name (partitions=$parts, RF=3, min.isr=2)"
   fi
 }
 
 echo "== creating topics =="
-create_topic telemetry.records 3
-create_topic telemetry.dlq 3
-create_topic fleet.alerts 1
+create_topic "${KAFKA_TOPIC_RECORDS:-telemetry.records}" 3
+create_topic "${KAFKA_TOPIC_DLQ:-telemetry.dlq}" 3
+create_topic "${ALERT_TOPIC:-fleet.alerts}" 1
 
 echo "== topic list =="
-$COMPOSE exec -T kafka1 sh -c "$KT --list"
+kafka_topics --list

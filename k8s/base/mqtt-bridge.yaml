@@ -21,6 +21,9 @@ spec:
                  --ca, /pki/ca.crt, --cert, /pki/bridge.crt, --key, /pki/bridge.key,
                  --bootstrap, '$(KAFKA_BOOTSTRAP)']
           env:
+            - name: KAFKA_TOPIC_RECORDS
+              valueFrom:
+                configMapKeyRef: {name: fleet-config, key: KAFKA_TOPIC_RECORDS}
             - name: KAFKA_BOOTSTRAP
               valueFrom:
                 configMapKeyRef: {name: fleet-config, key: KAFKA_BOOTSTRAP}

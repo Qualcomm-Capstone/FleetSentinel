@@ -5,14 +5,10 @@
 #   make up → make topics → make certs → make gateway → make ship
 # MQTT 회귀 검증: make mqtt-test → make mqtt-integration-test
 # 설계 = docs/sdd.md
+ENV_RUN = node scripts/with-local-env.mjs
 COMPOSE := docker compose -f infra/docker-compose.yml
-export COMPOSE
-STOP_AFTER_MS ?= 30000
-MONITOR_STALE_MS ?= 5000
-CHECKPOINT_MS ?= 10000
-BATCH_SIZE ?= 1000
-ALERT_GROUP ?= fleetsentinel-alerts
-STORAGE_GROUP ?= fleetsentinel-storage
+COMPOSE_ENV_FILES := $(if $(FLEET_ENV_FILE),$(abspath $(FLEET_ENV_FILE)),$(if $(wildcard .env),$(abspath .env),/dev/null))
+export COMPOSE COMPOSE_ENV_FILES FLEET_ENV_FILE
 
 .DEFAULT_GOAL := help
 .PHONY: mqtt-test mqtt-integration-test
@@ -140,10 +136,10 @@ logs: ## 로그 팔로우 (make logs S=kafka1)
 	$(COMPOSE) logs -f $(S)
 
 topics: ## Kafka 토픽 부트스트랩 (RF=3 / min.insync.replicas=2)
-	bash scripts/create-topics.sh
+	$(ENV_RUN) -- bash scripts/create-topics.sh
 
 smoke: ## 인프라 수용 스모크 테스트 (전 서비스 healthy + 토픽 + ClickHouse + MinIO)
-	bash scripts/smoke.sh
+	$(ENV_RUN) -- bash scripts/smoke.sh
 
 ha-demo: ## Kafka HA broker-kill 데모 (ADR-009, 별도 토픽 사용)
 	bash scripts/ha-demo.sh
@@ -154,6 +150,7 @@ ha-demo: ## Kafka HA broker-kill 데모 (ADR-009, 별도 토픽 사용)
 PKI ?= ./pki
 MQTT_PKI ?= ./mqtt-pki
 JAVA21 ?= $(shell /usr/libexec/java_home -v 21 2>/dev/null)
+JAVA21_BIN = $(if $(JAVA21),$(JAVA21)/bin/java,java)
 GRADLE := ./gradlew --console=plain
 
 certs: ## 개발용 사설 CA + 차량 인증서 발급 (pki/)
@@ -164,10 +161,8 @@ gateway-test: ## 게이트웨이 테스트 — 단위 + 통합 (임베디드 Kaf
 
 gateway: ## 게이트웨이 기동 (MQTT 클립 제어 · gRPC 9090 · 관리 HTTP 8082)
 	$(GRADLE) :gateway:bootJar
-	FLEETSENTINEL_PKI=$(PKI) MQTT_PKI=$(MQTT_PKI) \
-	KAFKA_BOOTSTRAP=localhost:29092,localhost:29093,localhost:29094 \
-	OBJECT_STORE_PRESIGN_ENDPOINT=https://localhost:9443 \
-	$(JAVA21)/bin/java -jar gateway/build/libs/gateway-0.1.0.jar --spring.profiles.active=local
+	$(ENV_RUN) "FLEETSENTINEL_PKI=$(PKI)" "MQTT_PKI=$(MQTT_PKI)" \
+	  SPRING_PROFILES_ACTIVE=local -- "$(JAVA21_BIN)" -jar gateway/build/libs/gateway-0.1.0.jar
 
 ship: ## nuScenes 신호·객체 메타데이터 → WAL → 게이트웨이 → Kafka 종단 재생
 	cd exploration && PYTHONPATH=. .venv/bin/python scripts/ship_to_gateway.py \
@@ -179,17 +174,14 @@ mcap: ## nuScenes 장면 → MCAP 클립 변환 (중량 경로 입력)
 
 # ── Flink 파이프라인 ───────────────────────────────────────────────────────
 FLINK_JAR := flink-pipeline/build/libs/flink-pipeline-0.1.0.jar
-# nuScenes fixture의 지도 범위를 감싼 개발용 사각 경계다. 실제 ODD 정책이 아니다.
-ODD_BOUNDS ?= singapore-onenorth=1.2980,1.2990,103.7882,103.7887;boston-seaport=42.3445,42.3518,-71.0507,-71.0341
-
 ch-schema: ## ClickHouse 스키마·운행 지표 MV·TTL 적용
-	$(COMPOSE) exec -T clickhouse clickhouse-client --user fleet --password fleet \
-	  --multiquery < infra/clickhouse/001-schema.sql
+	$(COMPOSE) exec -T clickhouse sh -ec 'exec clickhouse-client --user "$$CLICKHOUSE_USER" --password "$$CLICKHOUSE_PASSWORD" --multiquery' \
+	  < infra/clickhouse/001-schema.sql
 	@echo "적용 완료 — 애플리케이션은 _raw 가 아니라 뷰를 본다(L-14)"
 
 ch-backfill-operations: ## 기존 fleet_status를 운행 통계에 반영 (재실행 가능)
-	$(COMPOSE) exec -T clickhouse clickhouse-client --user fleet --password fleet \
-	  --multiquery < infra/clickhouse/backfill-operational-status.sql
+	$(COMPOSE) exec -T clickhouse sh -ec 'exec clickhouse-client --user "$$CLICKHOUSE_USER" --password "$$CLICKHOUSE_PASSWORD" --multiquery' \
+	  < infra/clickhouse/backfill-operational-status.sql
 
 flink-test: ## Flink 잡 테스트 (Python 이식 대조 포함)
 	$(GRADLE) :flink-pipeline:test
@@ -208,26 +200,22 @@ JOB ?= storage
 flink-studio-ddl: ## 새 Studio 세션에 붙여넣을 테이블 등록 SQL 출력
 	@$(COMPOSE) --profile sql exec -T flink-sql-gateway java \
 	  -cp '/opt/flink/lib/*:/jars/fleetsentinel.jar' io.fleetsentinel.pipeline.SqlPipeline \
-	  --job "$(JOB)" --bootstrap kafka1:9092 --clickhouse jdbc:ch://clickhouse:8123/fleet \
-	  --odd-bounds "$(ODD_BOUNDS)" --batch-size $(BATCH_SIZE) \
-	  --stop-after-ms $(STOP_AFTER_MS) --monitor-stale-ms $(MONITOR_STALE_MS)
+	  --job "$(JOB)" $(FLINK_COMMON_ARGS) $(FLINK_ALERT_ARGS) $(FLINK_STORAGE_ARGS)
+
+FLINK_COMMON_ARGS = $(if $(CHECKPOINT_MS),--checkpoint-ms "$(CHECKPOINT_MS)")
+FLINK_ALERT_ARGS = $(if $(ODD_BOUNDS),--odd-bounds "$(ODD_BOUNDS)") \
+	$(if $(STOP_AFTER_MS),--stop-after-ms "$(STOP_AFTER_MS)") \
+	$(if $(MONITOR_STALE_MS),--monitor-stale-ms "$(MONITOR_STALE_MS)")
+FLINK_STORAGE_ARGS = $(if $(BATCH_SIZE),--batch-size "$(BATCH_SIZE)")
 
 flink-submit: flink-build ## 알림·ClickHouse 적재를 독립 Flink 잡으로 제출
-	docker cp $(FLINK_JAR) fleet-jobmanager:/tmp/job.jar
+	$(COMPOSE) cp $(FLINK_JAR) jobmanager:/tmp/job.jar
 	$(COMPOSE) exec -T jobmanager flink run -d \
 	  -c io.fleetsentinel.pipeline.AlertPipeline /tmp/job.jar \
-	  --bootstrap kafka1:9092 --topic telemetry.records \
-	  --alert-topic fleet.alerts --odd-bounds "$(ODD_BOUNDS)" \
-	  --group $(ALERT_GROUP) \
-	  --stop-after-ms $(STOP_AFTER_MS) --monitor-stale-ms $(MONITOR_STALE_MS) \
-	  --checkpoint-ms $(CHECKPOINT_MS)
+	  $(FLINK_COMMON_ARGS) $(FLINK_ALERT_ARGS) $(if $(ALERT_GROUP),--group "$(ALERT_GROUP)")
 	$(COMPOSE) exec -T jobmanager flink run -d \
 	  -c io.fleetsentinel.pipeline.StoragePipeline /tmp/job.jar \
-	  --bootstrap kafka1:9092 --topic telemetry.records \
-	  --group $(STORAGE_GROUP) \
-	  --clickhouse "jdbc:ch://clickhouse:8123/fleet" \
-	  --clickhouse-user fleet --clickhouse-password fleet \
-	  --checkpoint-ms $(CHECKPOINT_MS) --batch-size $(BATCH_SIZE)
+	  $(FLINK_COMMON_ARGS) $(FLINK_STORAGE_ARGS) $(if $(STORAGE_GROUP),--group "$(STORAGE_GROUP)")
 
 # ── 관제 API ───────────────────────────────────────────────────────────────
 api-build: ## API JAR 빌드
@@ -235,12 +223,10 @@ api-build: ## API JAR 빌드
 	@ls -la api/build/libs/api-0.1.0.jar
 
 api: api-build ## API 기동 (:8080) — ClickHouse 질의 + telemetry/alert SSE
-	CLICKHOUSE_URL="jdbc:ch://localhost:8124/fleet" \
-	KAFKA_BOOTSTRAP_SERVERS="localhost:29092,localhost:29093,localhost:29094" \
-	$(JAVA21)/bin/java -jar api/build/libs/api-0.1.0.jar
+	$(ENV_RUN) -- "$(JAVA21_BIN)" -jar api/build/libs/api-0.1.0.jar
 
 dashboard: ## 대시보드를 **실 API** 로 띄운다 (VITE_API 없으면 목업)
-	cd frontend && VITE_API=http://localhost:8080 npm run dev
+	$(ENV_RUN) VITE_API=http://localhost:8080 -- npm --prefix frontend run dev
 
 k8s-render: ## k8s 매니페스트 렌더 (적용은 하지 않는다)
 	@kubectl kustomize k8s/overlays/local | grep -c '^kind:' | \

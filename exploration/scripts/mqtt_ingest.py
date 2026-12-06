@@ -8,6 +8,7 @@ Input is vehicle-signal JSON (timestamps in microseconds), optionally wrapped as
 import argparse
 import json
 import logging
+import os
 from pathlib import Path
 import queue
 import sys
@@ -27,8 +28,8 @@ from fleetsentinel_ingest.telemetry_store import TelemetryStore
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("role", choices=["edge", "bridge", "operator"])
-    parser.add_argument("--host", default="localhost")
-    parser.add_argument("--port", type=int, default=8883)
+    parser.add_argument("--host", default=os.getenv("MQTT_HOST") or "localhost")
+    parser.add_argument("--port", type=int, default=os.getenv("MQTT_PORT") or 8883)
     for flag in ("ca", "cert", "key"):
         parser.add_argument(f"--{flag}", type=Path, required=True)
     parser.add_argument("--client-id", required=True, help="unique stable MQTT session id")
@@ -36,7 +37,8 @@ def main():
     parser.add_argument("--db", type=Path, help="required for edge/operator; never automatically cleared")
     parser.add_argument("--policy", type=Path, help="initial edge policy JSON; persisted commands take precedence")
     parser.add_argument("--command", type=Path, help="operator command JSON; omit to resume pending commands")
-    parser.add_argument("--bootstrap", default="localhost:29092")
+    parser.add_argument("--bootstrap", default=os.getenv("KAFKA_BOOTSTRAP") or "localhost:29092")
+    parser.add_argument("--topic", default=os.getenv("KAFKA_TOPIC_RECORDS") or "telemetry.records")
     parser.add_argument("--retention-ms", type=int, default=3600000)
     parser.add_argument("--max-pending-bytes", type=int, default=256 * 1024 * 1024)
     parser.add_argument("--max-db-bytes", type=int, default=2 * 1024 ** 3,
@@ -102,7 +104,7 @@ def main():
             edge_runtime = EdgeRuntime(collector, connection, samples)
         elif args.role == "bridge":
             resource = KafkaWriter(args.bootstrap)
-            bridge = Bridge(resource, connection.publish)
+            bridge = Bridge(resource, connection.publish, topic=args.topic)
             receive = bridge.receive
         else:
             resource = CommandStore(args.db)

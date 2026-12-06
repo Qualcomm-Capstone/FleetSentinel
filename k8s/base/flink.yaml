@@ -148,10 +148,16 @@ spec:
             - name: ODD_BOUNDS
               valueFrom:
                 configMapKeyRef: {name: fleet-config, key: ODD_BOUNDS}
-            - name: CH_USER
+            - name: KAFKA_TOPIC_RECORDS
+              valueFrom:
+                configMapKeyRef: {name: fleet-config, key: KAFKA_TOPIC_RECORDS}
+            - name: KAFKA_TOPIC_DLQ
+              valueFrom:
+                configMapKeyRef: {name: fleet-config, key: KAFKA_TOPIC_DLQ}
+            - name: CLICKHOUSE_USER
               valueFrom:
                 secretKeyRef: {name: fleet-secrets, key: CLICKHOUSE_USER}
-            - name: CH_PASSWORD
+            - name: CLICKHOUSE_PASSWORD
               valueFrom:
                 secretKeyRef: {name: fleet-secrets, key: CLICKHOUSE_PASSWORD}
           command:
@@ -160,20 +166,9 @@ spec:
             - |
               set -e
               flink run -d -m flink-jobmanager:8081 \
-                -c io.fleetsentinel.pipeline.AlertPipeline /jobs/flink-pipeline.jar \
-                --bootstrap "$KAFKA_BOOTSTRAP" \
-                --topic telemetry.records \
-                --alert-topic "$ALERT_TOPIC" \
-                --odd-bounds "$ODD_BOUNDS" \
-                --group fleetsentinel-alerts
+                -c io.fleetsentinel.pipeline.AlertPipeline /jobs/flink-pipeline.jar
               flink run -d -m flink-jobmanager:8081 \
-                -c io.fleetsentinel.pipeline.StoragePipeline /jobs/flink-pipeline.jar \
-                --bootstrap "$KAFKA_BOOTSTRAP" \
-                --topic telemetry.records \
-                --group fleetsentinel-storage \
-                --clickhouse "$CLICKHOUSE_URL" \
-                --clickhouse-user "$CH_USER" \
-                --clickhouse-password "$CH_PASSWORD"
+                -c io.fleetsentinel.pipeline.StoragePipeline /jobs/flink-pipeline.jar
           volumeMounts:
             - name: jobs
               mountPath: /jobs

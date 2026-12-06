@@ -6,6 +6,7 @@ spring:
 fleetsentinel:
   object-store:
     endpoint: ${MINIO_ENDPOINT:http://localhost:9000}
+    presign-endpoint: ${OBJECT_STORE_PRESIGN_ENDPOINT:https://localhost:9443}
     path-style-access: true
     credentials-mode: static
     access-key: ${MINIO_ACCESS_KEY:admin}

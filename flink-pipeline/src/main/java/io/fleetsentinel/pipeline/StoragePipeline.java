@@ -13,7 +13,7 @@ public final class StoragePipeline {
     }
 
     public static void main(String[] args) throws Exception {
-        ParameterTool parameters = ParameterTool.fromArgs(args);
+        ParameterTool parameters = SqlPipeline.parameters(args, System.getenv(), "STORAGE_GROUP");
         StreamExecutionEnvironment env = StreamExecutionEnvironment.getExecutionEnvironment();
         build(env, parameters);
         env.execute(JOB_NAME);

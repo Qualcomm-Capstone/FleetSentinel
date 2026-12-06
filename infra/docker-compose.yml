@@ -35,6 +35,22 @@ x-kafka-env: &kafka-env
   # KRaft 단일 클러스터 공유 ID (모든 노드 동일)
   CLUSTER_ID: fleetsentinel-kraft-0001
 
+x-flink-job-env: &flink-job-env
+  KAFKA_BOOTSTRAP: ${FLINK_KAFKA_BOOTSTRAP:-kafka1:9092}
+  KAFKA_TOPIC_RECORDS: ${KAFKA_TOPIC_RECORDS:-telemetry.records}
+  ALERT_TOPIC: ${ALERT_TOPIC:-fleet.alerts}
+  KAFKA_TOPIC_DLQ: ${KAFKA_TOPIC_DLQ:-telemetry.dlq}
+  CLICKHOUSE_URL: ${FLINK_CLICKHOUSE_URL:-jdbc:ch://clickhouse:8123/fleet}
+  CLICKHOUSE_USER: ${CLICKHOUSE_USER:-fleet}
+  CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-fleet}
+  ODD_BOUNDS: ${ODD_BOUNDS:-singapore-onenorth=1.2980,1.2990,103.7882,103.7887;boston-seaport=42.3445,42.3518,-71.0507,-71.0341}
+  STOP_AFTER_MS: ${STOP_AFTER_MS:-30000}
+  MONITOR_STALE_MS: ${MONITOR_STALE_MS:-5000}
+  CHECKPOINT_MS: ${CHECKPOINT_MS:-10000}
+  BATCH_SIZE: ${BATCH_SIZE:-1000}
+  ALERT_GROUP: ${ALERT_GROUP:-fleetsentinel-alerts}
+  STORAGE_GROUP: ${STORAGE_GROUP:-fleetsentinel-storage}
+
 services:
   # 업로드 작업/참조 outbox용 개발 DB. 운영은 별도 HA/백업 구성이 필요하다.
   postgres:
@@ -44,12 +60,12 @@ services:
       - "127.0.0.1:5432:5432"
     environment:
       POSTGRES_DB: fleetsentinel
-      POSTGRES_USER: fleet
-      POSTGRES_PASSWORD: fleet-local
+      POSTGRES_USER: ${CLIP_DB_USERNAME:-fleet}
+      POSTGRES_PASSWORD: ${CLIP_DB_PASSWORD:-fleet-local}
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U fleet -d fleetsentinel"]
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
       interval: 5s
       timeout: 3s
       retries: 12
@@ -64,7 +80,7 @@ services:
       <<: *kafka-env
       KAFKA_NODE_ID: "1"
       KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:9094
-      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka1:9092,EXTERNAL://localhost:29092
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka1:9092,EXTERNAL://${KAFKA_ADVERTISED_HOST:-localhost}:29092
     volumes:
       - kafka1-data:/var/lib/kafka/data
     healthcheck:
@@ -84,7 +100,7 @@ services:
       <<: *kafka-env
       KAFKA_NODE_ID: "2"
       KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:9094
-      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka2:9092,EXTERNAL://localhost:29093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka2:9092,EXTERNAL://${KAFKA_ADVERTISED_HOST:-localhost}:29093
     volumes:
       - kafka2-data:/var/lib/kafka/data
     healthcheck:
@@ -104,7 +120,7 @@ services:
       <<: *kafka-env
       KAFKA_NODE_ID: "3"
       KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:9094
-      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka3:9092,EXTERNAL://localhost:29094
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka3:9092,EXTERNAL://${KAFKA_ADVERTISED_HOST:-localhost}:29094
     volumes:
       - kafka3-data:/var/lib/kafka/data
     healthcheck:
@@ -125,8 +141,8 @@ services:
       - "127.0.0.1:9000:9000"
       - "127.0.0.1:9001:9001"
     environment:
-      MINIO_ROOT_USER: admin
-      MINIO_ROOT_PASSWORD: password
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-admin}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-password}
       MINIO_API_STALE_UPLOADS_EXPIRY: 168h
       MINIO_API_STALE_UPLOADS_CLEANUP_INTERVAL: 1h
     volumes:
@@ -155,8 +171,6 @@ services:
   # 버킷 부트스트랩, 1회 실행 후 종료
   #   checkpoints — Flink 체크포인트
   #   fleet-raw   — 원시 센서 클립(중량 경로, SDD S-1)
-  # ⚠️ entrypoint 는 folded scalar(>) 라 줄바꿈이 공백이 된다. 안에 '#' 를 넣으면
-  #    그 뒤가 전부 셸 주석이 되어 버킷 생성이 조용히 건너뛰어진다.
   minio-init:
     image: minio/mc:RELEASE.2025-04-08T15-39-49Z
     container_name: fleet-minio-init
@@ -164,13 +178,17 @@ services:
     depends_on:
       minio:
         condition: service_healthy
-    entrypoint: >
-      /bin/sh -c "
-      mc alias set local http://minio:9000 admin password &&
-      mc mb --ignore-existing local/checkpoints &&
-      mc mb --ignore-existing local/fleet-raw &&
-      echo 'minio buckets ready';
-      "
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY:-admin}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY:-password}
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD" &&
+        mc mb --ignore-existing local/checkpoints &&
+        mc mb --ignore-existing local/fleet-raw &&
+        echo 'minio buckets ready'
     restart: "no"
 
   # ---- Flink (JobManager + TaskManager) ----
@@ -187,6 +205,7 @@ services:
       minio-init:
         condition: service_completed_successfully
     environment:
+      <<: *flink-job-env
       # S3 파일시스템 플러그인 활성 (체크포인트 s3://checkpoints/ 용, arch A2)
       ENABLE_BUILT_IN_PLUGINS: flink-s3-fs-hadoop-2.0.0.jar
       FLINK_PROPERTIES: |
@@ -197,9 +216,9 @@ services:
         state.savepoints.dir: s3://checkpoints/savepoints
         s3.endpoint: http://minio:9000
         s3.path.style.access: true
-        s3.access-key: admin
-        s3.secret-key: password
-        execution.checkpointing.interval: 10s
+        s3.access-key: ${MINIO_ACCESS_KEY:-admin}
+        s3.secret-key: ${MINIO_SECRET_KEY:-password}
+        execution.checkpointing.interval: ${CHECKPOINT_MS:-10000}ms
         execution.checkpointing.mode: EXACTLY_ONCE
         metrics.reporter.prom.factory.class: org.apache.flink.metrics.prometheus.PrometheusReporterFactory
         metrics.reporter.prom.port: 9249
@@ -235,8 +254,8 @@ services:
         state.backend.type: hashmap
         s3.endpoint: http://minio:9000
         s3.path.style.access: true
-        s3.access-key: admin
-        s3.secret-key: password
+        s3.access-key: ${MINIO_ACCESS_KEY:-admin}
+        s3.secret-key: ${MINIO_SECRET_KEY:-password}
         metrics.reporter.prom.factory.class: org.apache.flink.metrics.prometheus.PrometheusReporterFactory
         metrics.reporter.prom.port: 9249
 
@@ -249,11 +268,12 @@ services:
         condition: service_healthy
     command: /opt/flink/bin/sql-gateway.sh start-foreground
     environment:
+      <<: *flink-job-env
       FLINK_PROPERTIES: |
         jobmanager.rpc.address: jobmanager
         rest.address: jobmanager
         execution.target: remote
-        execution.checkpointing.interval: 10s
+        execution.checkpointing.interval: ${CHECKPOINT_MS:-10000}ms
         sql-gateway.endpoint.rest.address: 0.0.0.0
         sql-gateway.endpoint.rest.port: 8083
     volumes:
@@ -292,8 +312,8 @@ services:
       - "127.0.0.1:9009:9000"   # 네이티브 프로토콜 (호스트 9000은 MinIO가 점유)
     environment:
       CLICKHOUSE_DB: fleet
-      CLICKHOUSE_USER: fleet
-      CLICKHOUSE_PASSWORD: fleet
+      CLICKHOUSE_USER: ${CLICKHOUSE_USER:-fleet}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-fleet}
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
     ulimits:
       nofile:

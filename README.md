@@ -54,6 +54,20 @@ make simulator-live NODE=/설치된/Node22/bin/node  # Webots → WebRTC·MediaM
 자세한 실행·센서 차이·시간 계약은 [Webots 문서](exploration/README.md#webots-nuscenes-기준-센서-구성)를 참고합니다.
 기존 nuScenes 파일은 회귀 검증에 사용합니다.
 
+## 실행 환경 설정
+
+별도 설정 없이 `make up`, `make gateway`, `make api`, `make dashboard`를 실행하면 로컬 주소를 사용합니다. Make로 실행하는 호스트 앱에는 Node.js 22가 필요합니다. 주소나 자격증명을 바꿀 때는 [환경변수 예제](.env.example)를 루트의 `.env`로 복사해 필요한 값만 수정합니다. 이미 내보낸 환경변수가 파일보다 우선합니다. 다른 파일을 선택할 때는 `make api FLEET_ENV_FILE=/path/to/file`처럼 지정합니다.
+
+| 실행 위치 | Kafka 및 ClickHouse 주소 |
+|---|---|
+| 호스트 API·게이트웨이 | `KAFKA_BOOTSTRAP`, `CLICKHOUSE_URL`. 기본값은 호스트의 localhost 포트입니다. |
+| Compose 안에서 제출하는 Flink 잡 | `FLINK_KAFKA_BOOTSTRAP`, `FLINK_CLICKHOUSE_URL`. 기본값은 Compose 서비스 주소입니다. 설정 변경 후 관련 컨테이너를 갱신하고 잡을 다시 제출합니다. |
+| 클라우드에서 실행하는 API·게이트웨이·Flink | 실행 환경에 `KAFKA_BOOTSTRAP`, `CLICKHOUSE_URL`과 필요한 자격증명을 주입합니다. Kubernetes에서는 ConfigMap과 Secret을 사용합니다. |
+
+클라우드 게이트웨이는 `SPRING_PROFILES_ACTIVE=cloud`로 실행하고 `CLIP_DB_URL`, `CLIP_MQTT_URI`, `OBJECT_STORE_BUCKET`, `OBJECT_STORE_REGION`을 배포 환경에 맞춰 설정합니다. S3는 기본 AWS 자격증명 체인을 사용합니다. 차량에 별도 HTTPS 주소를 제공할 때는 `OBJECT_STORE_PRESIGN_ENDPOINT`를 지정합니다. 정적 대시보드 배포에서는 프록시나 Ingress가 `/api`를 API에, `/api/live`와 `/api/fleet`을 관제 서비스에 연결합니다. `VITE_API`와 `VITE_LIVE_API`는 Vite 개발 프록시의 대상입니다.
+
+GitHub의 **Settings → Environments → cloud**에 접속 주소, 버킷 설정, `ODD_BOUNDS`는 Variables로, DB 사용자 이름과 비밀번호는 Secrets로 등록합니다. [Runtime configuration](.github/workflows/configuration.yml)을 수동으로 실행하면 `local`은 Compose 기본값을, `cloud`는 설정 누락과 localhost 사용 여부를 검사합니다. 같은 이름의 값을 실제 클라우드 서비스에도 주입합니다.
+
 ## 시스템 아키텍처
 
 신호 경로는 **선택적 수집 → SQLite outbox → MQTT → bridge → Kafka**이며 기존 gRPC Ingest도 유지합니다.

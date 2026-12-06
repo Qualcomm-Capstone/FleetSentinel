@@ -76,6 +76,9 @@ spec:
               value: static
             - name: OBJECT_STORE_PATH_STYLE_ACCESS
               value: "true"
+            - name: KAFKA_TOPIC_RECORDS
+              valueFrom:
+                configMapKeyRef: {name: fleet-config, key: KAFKA_TOPIC_RECORDS}
             - name: KAFKA_BOOTSTRAP
               valueFrom:
                 configMapKeyRef: {name: fleet-config, key: KAFKA_BOOTSTRAP}
@@ -190,6 +193,9 @@ spec:
               value: static
             - name: OBJECT_STORE_PATH_STYLE_ACCESS
               value: "true"
+            - name: KAFKA_TOPIC_RECORDS
+              valueFrom:
+                configMapKeyRef: {name: fleet-config, key: KAFKA_TOPIC_RECORDS}
             - name: KAFKA_BOOTSTRAP
               valueFrom:
                 configMapKeyRef: {name: fleet-config, key: KAFKA_BOOTSTRAP}

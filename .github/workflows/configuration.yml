@@ -1,0 +1,56 @@
+name: Runtime configuration
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Configuration to validate
+        type: choice
+        options: [local, cloud]
+        default: local
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.target }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check local Compose defaults
+        if: inputs.target == 'local'
+        run: docker compose --env-file /dev/null -f infra/docker-compose.yml --profile sql config --quiet
+      - name: Check cloud configuration
+        if: inputs.target == 'cloud'
+        env:
+          KAFKA_BOOTSTRAP: ${{ vars.KAFKA_BOOTSTRAP }}
+          CLICKHOUSE_URL: ${{ vars.CLICKHOUSE_URL }}
+          CLIP_DB_URL: ${{ vars.CLIP_DB_URL }}
+          CLIP_MQTT_URI: ${{ vars.CLIP_MQTT_URI }}
+          ODD_BOUNDS: ${{ vars.ODD_BOUNDS }}
+          OBJECT_STORE_BUCKET: ${{ vars.OBJECT_STORE_BUCKET }}
+          OBJECT_STORE_REGION: ${{ vars.OBJECT_STORE_REGION }}
+          OBJECT_STORE_PRESIGN_ENDPOINT: ${{ vars.OBJECT_STORE_PRESIGN_ENDPOINT }}
+          CLICKHOUSE_USER: ${{ secrets.CLICKHOUSE_USER }}
+          CLICKHOUSE_PASSWORD: ${{ secrets.CLICKHOUSE_PASSWORD }}
+          CLIP_DB_USERNAME: ${{ secrets.CLIP_DB_USERNAME }}
+          CLIP_DB_PASSWORD: ${{ secrets.CLIP_DB_PASSWORD }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for key in KAFKA_BOOTSTRAP CLICKHOUSE_URL CLIP_DB_URL CLIP_MQTT_URI ODD_BOUNDS \
+                     OBJECT_STORE_BUCKET OBJECT_STORE_REGION CLICKHOUSE_USER \
+                     CLICKHOUSE_PASSWORD CLIP_DB_USERNAME CLIP_DB_PASSWORD; do
+            if [[ -z "${!key//[[:space:]]/}" ]]; then missing+=("$key"); fi
+          done
+          if (( ${#missing[@]} )); then
+            printf '::error::Missing cloud configuration: %s\n' "${missing[*]}"
+            exit 1
+          fi
+          for key in KAFKA_BOOTSTRAP CLICKHOUSE_URL CLIP_DB_URL CLIP_MQTT_URI OBJECT_STORE_PRESIGN_ENDPOINT; do
+            if [[ "${!key}" =~ (^|[/,:@[:space:]])(localhost|127\.[0-9.]+|0\.0\.0\.0|\[::1\])([:/,]|$) ]]; then
+              printf '::error::Cloud endpoint uses a local address: %s\n' "$key"
+              exit 1
+            fi
+          done
