@@ -5,7 +5,7 @@ import os
 import socket
 import struct
 import time
-from collections import defaultdict, deque
+from collections import deque
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
 
@@ -87,9 +87,10 @@ class Flows:
             self.events.popleft()
 
     def metrics(self, now, uid):
-        totals = defaultdict(lambda: [0, 0, 0, 0, 0])
+        totals = {}
         for stamp, pair, rx, tx, rtt in self.events:
-            item = totals[pair]
+            # Retain both boundaries so an IP reused within this window cannot inherit bytes.
+            item = totals.setdefault(pair, [0, 0, 0, 0, 0, stamp])
             item[0] += rx
             item[1] += tx
             if rtt:
@@ -98,10 +99,11 @@ class Flows:
             item[4] = stamp
         seconds = max(PERIOD, min(WINDOW, now-self.started))
         yield f'fleet_tcp_observer_timestamp_seconds{{server_uid="{uid}"}} {now}'
-        for (ip, port), (rx, tx, rtt, n, stamp) in totals.items():
+        for (ip, port), (rx, tx, rtt, n, stamp, first) in totals.items():
             tags = f'{{client_ip="{ip}",server_uid="{uid}",server_port="{port}"}}'
             yield f'fleet_tcp_in_bytes_per_second{tags} {rx/seconds}'
             yield f'fleet_tcp_out_bytes_per_second{tags} {tx/seconds}'
+            yield f'fleet_tcp_first_activity_seconds{tags} {first}'
             yield f'fleet_tcp_last_activity_seconds{tags} {stamp}'
             yield f'fleet_tcp_rtt_samples{tags} {n}'
             if n:

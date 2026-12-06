@@ -30,10 +30,9 @@ images:
     newName: LAB_REPO/validation
     newTag: LAB_TAG
 patches:
-  - path: kafka.yaml
-  - path: clickhouse.yaml
-  - path: taskmanager.yaml
-  - path: bridge.yaml
+  - path: patches/kafka.yaml
+  - path: patches/clickhouse.yaml
+  - path: patches/bridge.yaml
   - path: patches/application.yaml
   - path: patches/jobmanager.yaml
   - path: patches/taskmanager.yaml
@@ -41,21 +40,7 @@ patches:
   - path: patches/mqtt.yaml
   - path: patches/validation.yaml
   - path: patches/topics.yaml
-  - target: {kind: ConfigMap, name: flink-config}
-    patch: |-
-      - op: replace
-        path: /data/FLINK_PROPERTIES
-        value: |
-          jobmanager.rpc.address: flink-jobmanager
-          jobmanager.memory.process.size: 1536m
-          taskmanager.memory.process.size: 3072m
-          taskmanager.numberOfTaskSlots: 2
-          parallelism.default: 2
-          execution.checkpointing.dir: LAB_BUCKET/flink
-          execution.checkpointing.savepoint-dir: LAB_BUCKET/savepoints
-          state.backend.type: hashmap
-          metrics.reporter.prom.factory.class: org.apache.flink.metrics.prometheus.PrometheusReporterFactory
-          metrics.reporter.prom.port: 9249
+  - path: patches/flink-config.yaml
   - target: {kind: Service, name: flink-jobmanager}
     patch: |-
       - {op: add, path: /spec/ports/-, value: {name: blob, port: 6124}}

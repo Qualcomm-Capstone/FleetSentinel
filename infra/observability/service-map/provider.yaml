@@ -1,0 +1,9 @@
+apiVersion: 1
+providers:
+  - name: FleetSentinel
+    type: file
+    folder: FleetSentinel
+    allowUiUpdates: false
+    updateIntervalSeconds: 10
+    options:
+      path: /var/lib/fleet-dashboards

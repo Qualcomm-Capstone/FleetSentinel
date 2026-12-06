@@ -1,0 +1,32 @@
+name: GKE manifests and service map
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/gke-service-map.yml"
+      - "k8s/**"
+      - "scripts/gke/**"
+      - "infra/observability/service-map/**"
+      - "infra/mqtt/**"
+      - "infra/clickhouse/001-schema.sql"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  regressions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: azure/setup-kubectl@v4
+        with:
+          version: "v1.33.5"
+      - run: python -m pip install PyYAML==6.0.3
+      - run: scripts/gke/check-local.sh

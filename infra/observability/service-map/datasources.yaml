@@ -1,0 +1,19 @@
+apiVersion: 1
+datasources:
+  - name: Mimir
+    uid: prometheus
+    type: prometheus
+    url: http://host.docker.internal:MIMIR_PORT/prometheus
+    access: proxy
+    isDefault: true
+    jsonData: {timeInterval: 5s, httpMethod: POST, prometheusType: Mimir}
+  - name: Loki
+    uid: loki
+    type: loki
+    url: http://host.docker.internal:LOKI_PORT
+    access: proxy
+  - name: Tempo
+    uid: tempo
+    type: tempo
+    url: http://host.docker.internal:TEMPO_PORT
+    access: proxy

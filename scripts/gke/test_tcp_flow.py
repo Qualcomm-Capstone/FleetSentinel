@@ -25,6 +25,23 @@ class Meter(unittest.TestCase):
         struct.pack_into("!H", msg, 4, 9417)
         self.assertIsNone(parse_socket(msg))
 
+    def test_reused_ip_exposes_window_boundaries(self):
+        flow = Flows()
+        flow.observe(0, {})
+        flow.observe(10, {("10.0.0.1", 6123, 1): (60000, 0, 1000)})
+        flow.observe(15, {})
+        flow.observe(40, {("10.0.0.1", 6123, 2): (60, 0, 5000)})
+
+        def metrics(now):
+            return {line.split("{")[0]: float(line.split()[-1]) for line in flow.metrics(now, "uid")}
+
+        self.assertEqual(metrics(60)["fleet_tcp_first_activity_seconds"], 10)
+        self.assertEqual(metrics(60)["fleet_tcp_last_activity_seconds"], 40)
+        flow.observe(70, {})
+        self.assertEqual(metrics(70)["fleet_tcp_first_activity_seconds"], 40)
+        self.assertEqual(metrics(70)["fleet_tcp_in_bytes_per_second"], 1)
+        self.assertEqual(metrics(70)["fleet_tcp_srtt_seconds"], 0.005)
+
     def test_deltas_reconnect_and_expiry(self):
         flow = Flows()
         a, b = ("10.0.0.3", 8123, 1), ("10.0.0.3", 8123, 2)
