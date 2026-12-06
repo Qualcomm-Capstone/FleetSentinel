@@ -19,7 +19,8 @@ from nuscenes.nuscenes import NuScenes
 from nuscenes.can_bus.can_bus_api import NuScenesCanBus
 from mcap.reader import make_reader
 
-from fleetsentinel_ingest.telemetry_codec import decode_protobuf, protobuf_bytes, protobuf_row
+from fleetsentinel_ingest.telemetry_codec import decode_protobuf, encode_signal, protobuf_bytes, protobuf_row
+from fleetsentinel_ingest.incident_signals import SAMPLE_INTERVAL_US, SIGNAL_TOPIC, selected_signal
 from fleetsentinel_ingest.collection_policy import Collector, Policy
 from fleetsentinel_ingest.mqtt_runtime import EdgeRuntime, KafkaWriter
 from fleetsentinel_ingest.mqtt_bridge import Bridge
@@ -177,14 +178,16 @@ def test_actual_nuscenes_batch_operator_live_and_complete_storage(broker, tmp_pa
     run_id = uuid.uuid4().hex[:12]
     evidence = ROOT / 'data/nuscenes-pipeline-validation' / run_id
     evidence.mkdir(parents=True)
-    report = dict(run_id=run_id, passed=False, scene='scene-0535', infrastructure='local Docker; RF=1; not cloud latency/HA')
+    report = dict(run_id=run_id, passed=False, scene=os.environ.get('NUSCENES_TEST_SCENE', 'scene-0535'),
+                  infrastructure='local Docker; RF=1; not cloud latency/HA')
     print('NUSCENES_EVIDENCE=' + str(evidence), flush=True)
     def save():
         (evidence / 'result.json').write_text(json.dumps(report, indent=2, allow_nan=False))
     save()
     root = ROOT / 'data/nuscenes'
     nusc = NuScenes(version='v1.0-trainval', dataroot=str(root), verbose=False)
-    scene = next(s for s in nusc.scene if s['name'] == report['scene'])
+    scene = next((s for s in nusc.scene if s['name'] == report['scene']), None)
+    assert scene is not None, f"{report['scene']} not installed; set NUSCENES_TEST_SCENE to an available scene"
     can = NuScenesCanBus(str(root))
     vehicle = 'vehicle-1'
     source_counts = Counter()
@@ -238,7 +241,8 @@ def test_actual_nuscenes_batch_operator_live_and_complete_storage(broker, tmp_pa
                                                    rate_bytes=raw_rate_mib * 1024 ** 2)
                     uploader = ClipUploader(store, raw, transport)
                     resources.callback(uploader.close)
-                    collector = Collector(store, Policy(channels=('*',), focus_ms=0), raw_store=raw, clip_uploader=uploader)
+                    collector = Collector(store, Policy(channels=('*',), normal_ms=10000, focus_ms=0),
+                                          raw_store=raw, clip_uploader=uploader)
                     runtime = EdgeRuntime(collector, edge, queue.Queue())
                     recorder = RawRecorder(raw, scene_id=scene['token'], calibration=scene_calibration(nusc, scene))
                     resources.callback(recorder.close)
@@ -370,8 +374,17 @@ def test_actual_nuscenes_batch_operator_live_and_complete_storage(broker, tmp_pa
                     source_values = Counter((kind, original_row(kind, row))
                                             for kind, rows in source_rows.items() for row in rows)
                     stored_values = Counter()
-                    for kind, payload in store.db.execute('SELECT kind,payload FROM ring'):
+                    expected_context = Counter()
+                    last_context = {}
+                    for kind, payload in store.db.execute('SELECT kind,payload FROM ring ORDER BY id'):
                         row = protobuf_row(kind, payload)
+                        # Incident MCAPs include a sampled signal track alongside the sensor frames.
+                        if kind == 'signal' and (context := selected_signal(row)) is not None:
+                            stamp, channel = row['sensor_time'], row['channel']
+                            if stamp - last_context.get(channel, -SAMPLE_INTERVAL_US) >= SAMPLE_INTERVAL_US:
+                                last_context[channel] = stamp
+                                digest = hashlib.sha256(protobuf_bytes(encode_signal(context))).hexdigest()
+                                expected_context[SIGNAL_TOPIC, stamp - epoch + player.source_start, digest] += 1
                         row['sensor_time'] = micros(row['sensor_time']) - epoch + player.source_start
                         stored_values[kind, original_row(kind, row)] += 1
                     assert stored_values == source_values
@@ -441,13 +454,17 @@ def test_actual_nuscenes_batch_operator_live_and_complete_storage(broker, tmp_pa
                         raw_report['files'].append(dict(file_id=fid, start_us=lo, end_us=hi, metadata=json.loads(meta),
                             receipt=receipt, sha256=sha, size_bytes=size,
                             sealed_s=(closed_at[fid] - epoch) / 1e6, completed_s=(completed_at[fid] - epoch) / 1e6))
-                    assert local_raw == source_raw
+                    assert local_raw == source_raw + expected_context
                     assert object_raw == selected_raw
+                    raw_report['local_context_messages'] = sum(expected_context.values())
+                    raw_report['uploaded_context_messages'] = sum(n for (topic, _, _), n in object_raw.items()
+                                                                  if topic == SIGNAL_TOPIC)
+                    object_raw = Counter({k: n for k, n in object_raw.items() if k[0] != SIGNAL_TOPIC})
                     requested_source = Counter({key: count for key, count in source_raw.items()
                                                 if clip_start <= key[1] - player.source_start + epoch < clip_end})
                     assert not requested_source - object_raw
                     assert 0 < sum(object_raw.values()) < sum(source_raw.values())
-                    raw_report.update(local_frames=sum(local_raw.values()), local_source_match=True,
+                    raw_report.update(local_frames=sum(source_raw.values()), local_source_match=True,
                                       local_only_files=len(records) - len(selected_ids),
                                       uploaded_only_requested_segments=True,
                                       requested_source_frames=sum(requested_source.values()))

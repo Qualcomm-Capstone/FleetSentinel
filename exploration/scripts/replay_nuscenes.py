@@ -13,17 +13,22 @@ import fcntl
 import json
 import logging
 import math
+import os
 from pathlib import Path
 import queue
 import sys
 import time
+
+if __name__ == "__main__":
+    # Set this before nuScenes or a transitive import initializes NumPy.
+    os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fleetsentinel_ingest.collection_policy import Collector, Policy
 from fleetsentinel_ingest.fleet_replay import drained
 from fleetsentinel_ingest.mqtt_runtime import Connection, EdgeRuntime
-from fleetsentinel_ingest.nuscenes_player import iter_scene_events, scene_calibration
+from fleetsentinel_ingest.nuscenes_player import iter_scene_events, open_sensor_files, scene_calibration
 from fleetsentinel_ingest.nuscenes_runtime import SceneReplay
 from fleetsentinel_ingest.raw_recorder import RawRecorder
 from fleetsentinel_ingest.raw_store import RawStore
@@ -31,7 +36,12 @@ from fleetsentinel_ingest.telemetry_store import TelemetryStore
 from fleetsentinel_ingest.transmission import RawTransmissionScheduler
 
 
+POLL_US = 5_000
+
+
 class OfflineConnection:
+    online = False
+
     def drain(self, callback):
         pass
 
@@ -102,7 +112,7 @@ def run(args, nusc, scene, can_api=None):
         player = SceneReplay(iter_scene_events(nusc, scene, args.vehicle, can_api), collector, recorder,
                              source_id=f"{args.version}:{scene['token']}", dataroot=args.dataroot,
                              epoch_us=time.time_ns() // 1000, monotonic_us=time.monotonic_ns() // 1000,
-                             live_edge=live)
+                             live_edge=live, read_raw=stack.enter_context(open_sensor_files(args.dataroot)))
         if live is not None and player.done:
             live.end_source()
         print(json.dumps({"scene": scene["name"], "offline": args.offline,
@@ -130,7 +140,7 @@ def run(args, nusc, scene, can_api=None):
                 # status after source EOF; a 30s CLI drain limit must not stop
                 # an already authorized archive upload.
                 if live is not None and not args.offline and not getattr(args, "exit_after_replay", False):
-                    time.sleep(0.005)
+                    time.sleep(POLL_US / 1_000_000)
                     continue
                 if deadline is None:
                     deadline = time.monotonic() + args.drain_timeout
@@ -142,7 +152,10 @@ def run(args, nusc, scene, can_api=None):
                     break
                 if time.monotonic() >= deadline:
                     break
-            time.sleep(0.005)
+            # Keep a polling interval for small bursts. Catch up in bounded
+            # ticks only when an input has already missed an entire interval.
+            if not player.has_due_input(time.monotonic_ns() // 1000 - POLL_US):
+                time.sleep(POLL_US / 1_000_000)
         uploaded = drained(runtime) and not raw.pending_files() and (exports is None or not exports.pending())
         print(json.dumps(dict(capture_complete=player.done, upload_complete=uploaded,
                               admitted=player.counts, scheduled=store.scheduled(),

@@ -4,6 +4,7 @@ Signals/perception and their replay cursor commit together. Raw bytes are fsynce
 before cursor advancement; a crash between those commits can replay one raw frame
 (at-least-once), but cannot skip an accepted frame. Source data is read-only.
 """
+from collections import deque
 import json
 
 from .incident_signals import SAMPLE_INTERVAL_US, append_signal, selected_signal
@@ -11,10 +12,13 @@ from .telemetry_store import CapacityError
 
 
 class SceneReplay:
-    def __init__(self, events, collector, recorder, *, source_id, dataroot, epoch_us, monotonic_us, live_edge=None):
+    def __init__(self, events, collector, recorder, *, source_id, dataroot, epoch_us, monotonic_us,
+                 live_edge=None, read_raw=None):
         self.events = iter(events)
+        self.lookahead = deque()
         self.collector, self.recorder, self.store = collector, recorder, collector.store
         self.source_id, self.dataroot = source_id, dataroot
+        self.read_raw = read_raw if read_raw is not None else lambda event: event.raw_bytes(self.dataroot)
         self.live_edge = live_edge
         saved = self.store.get_meta("scene_replay")
         self.state = json.loads(saved) if saved else dict(source_id=source_id, cursor=-1,
@@ -54,9 +58,16 @@ class SceneReplay:
     def _save(self):
         self.store.set_meta("scene_replay", json.dumps(self.state, sort_keys=True))
 
+    def has_due_input(self, monotonic_us):
+        return (self.current is not None and not self.blocked
+                and self.start_us + self.current.sensor_time - self.resume_source <= monotonic_us)
+
     def _advance(self):
         self._raw_written = False
-        for event in self.events:
+        while True:
+            event = self.lookahead.popleft() if self.lookahead else next(self.events, None)
+            if event is None:
+                break
             self.index += 1
             if self.source_start is None:
                 self.source_start = event.sensor_time
@@ -75,6 +86,55 @@ class SceneReplay:
             self.state["complete"] = True
             self._save()
 
+    def _journal_only(self, event):
+        if event.kind == "perception":
+            return True
+        if event.kind != "signal" or event.channel == "pose":
+            return False  # Raw writes and braking transitions have separate commit boundaries.
+        timestamp = self.state["epoch_us"] + event.sensor_time - self.source_start
+        return (timestamp - self.last_incident_sample.get(event.channel, -SAMPLE_INTERVAL_US) < SAMPLE_INTERVAL_US
+                or selected_signal(event.row) is None)
+
+    def _commit_due_batch(self, now_ms, monotonic_us, limit):
+        """Commit consecutive due SQLite-only observations with their last cursor."""
+        if limit < 2 or self.collector.policy.delivery_mode != "batch" or not self._journal_only(self.current):
+            return 0
+        group = [self.current]
+        while len(group) < min(limit, self.collector.MAX_OBSERVATION_BATCH):
+            offset = len(group) - 1
+            if offset == len(self.lookahead):
+                following = next(self.events, None)
+                if following is None:
+                    break
+                self.lookahead.append(following)
+            event = self.lookahead[offset]
+            if self.start_us + event.sensor_time - self.resume_source > monotonic_us or not self._journal_only(event):
+                break
+            group.append(event)
+        if len(group) == 1:
+            return 0
+        observations = []
+        for event in group:
+            row = event.row | {"sensor_time": self.state["epoch_us"] + event.sensor_time - self.source_start}
+            if event.kind == "signal":
+                row["log_time"] = now_ms * 1000
+            observations.append((event.kind, row))
+        updated = self.state | {"cursor": self.index + len(group) - 1}
+        try:
+            with self.store.atomic():
+                self.collector.journal_observations(observations, now_ms)
+                self.store.set_meta("scene_replay", json.dumps(updated, sort_keys=True))
+        except CapacityError:
+            return 0  # Retry just the head. A prefix may still fit the storage budget.
+        self.state = updated
+        for event in group:
+            self.counts[event.kind] += 1
+        for _ in group[1:]:
+            self.lookahead.popleft()
+        self.index += len(group) - 1
+        self._advance()
+        return len(group)
+
     def tick(self, now_ms, monotonic_us, limit=32):
         admitted = 0
         while self.current is not None and admitted < limit:
@@ -83,6 +143,11 @@ class SceneReplay:
             if monotonic_us < due:
                 break
             self.max_lag_us = max(self.max_lag_us, monotonic_us - due)
+            committed = self._commit_due_batch(now_ms, monotonic_us, limit - admitted)
+            if committed:
+                admitted += committed
+                self.blocked = False
+                continue
             timestamp = self.state["epoch_us"] + event.sensor_time - self.source_start
             preview = None
             row = event.row | {"sensor_time": timestamp} if event.row is not None else None
@@ -109,7 +174,7 @@ class SceneReplay:
                             if incident_signal is not None:
                                 append_signal(self.recorder, incident_signal)
                             else:
-                                payload = event.raw_bytes(self.dataroot)
+                                payload = self.read_raw(event)
                                 self.recorder.append(timestamp, event.channel, payload,
                                                      message_encoding=event.encoding)
                                 if self.live_edge is not None and event.channel.startswith("/camera/"):

@@ -33,7 +33,7 @@ After an unexpected stop, for example, the operator can review speed and steerin
 
 | Layer | Technologies |
 |---|---|
-| Vehicle and messaging | Python 3.12, SQLite, MQTT 5, Protobuf |
+| Vehicle and messaging | Python 3.12, SQLite, MQTT 5 (EMQX), Protobuf |
 | Stream processing | Apache Kafka, Apache Flink |
 | Storage | ClickHouse, PostgreSQL, MinIO |
 | API and console | Java 21, Spring Boot 4, TypeScript, React, MapLibre GL |

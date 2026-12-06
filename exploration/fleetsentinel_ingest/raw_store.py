@@ -298,13 +298,14 @@ class RawStore:
                             (end_us, size_bytes, json.dumps(metadata, sort_keys=True), file_id))
             self._select(file_id)
 
-    def seal_file(self, file_id, start_us, end_us, metadata):
+    def seal_file(self, file_id, start_us, end_us, metadata, *, sha256=None):
         partial, final = self._path(file_id, ".partial"), self._path(file_id)
         # No database transaction spans hashing, fsync or rename.
         if partial.exists():
             os.replace(partial, final)
             sync_directory(self.root)
-        size, digest = final.stat().st_size, file_sha256(final)
+        size = final.stat().st_size
+        digest = file_sha256(final) if sha256 is None else sha256
         with self.atomic():
             self.db.execute("""UPDATE raw_files SET state='CLOSED',t_start_us=?,t_end_us=?,
                 size_bytes=?,sha256=?,metadata=? WHERE id=?""",

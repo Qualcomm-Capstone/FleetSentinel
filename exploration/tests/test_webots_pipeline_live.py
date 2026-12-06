@@ -14,7 +14,6 @@ import math
 import os
 from pathlib import Path
 import queue
-import shutil
 import socket
 import threading
 import time
@@ -35,7 +34,7 @@ from fleetsentinel_ingest.mqtt_contract import Batch
 from fleetsentinel_ingest.mqtt_runtime import EdgeRuntime, KafkaWriter
 from fleetsentinel_ingest.nuscenes_source import ChannelSignal, extract_native_signals
 from fleetsentinel_ingest.telemetry_store import TelemetryStore
-from tests.test_mqtt_integration import ROOT, connect, run
+from tests.test_mqtt_integration import ROOT, connect, run, start_broker
 
 pytestmark = pytest.mark.skipif(os.environ.get("RUN_WEBOTS_PIPELINE_INTEGRATION") != "1",
                                 reason="explicit real MQTT/Kafka/Flink/ClickHouse gate")
@@ -322,17 +321,12 @@ def test_webots_signals_through_mqtt_kafka_flink_and_clickhouse(tmp_path):
         print("FLINK_READY=" + json.dumps(jobs), flush=True)
         config = tmp_path / "mqtt"
         config.mkdir()
-        for name in ("mosquitto.conf", "acl"):
-            shutil.copyfile(ROOT / "infra/mqtt" / name, config / name)
         run("bash", str(ROOT / "scripts/gen-mqtt-certs.sh"), str(config / "pki"), *vehicles, *([warmup_vehicle] if fleet_count else []))
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             port = sock.getsockname()[1]
         container = "fleet-webots-pipeline-" + run_id
-        run("docker", "run", "-d", "--rm", "--name", container, "--memory", "64m",
-            "--user", f"{os.getuid()}:{os.getgid()}", "-p", f"127.0.0.1:{port}:8883",
-            "-v", f"{config}:/mosquitto/config:ro", "--tmpfs", "/mosquitto/data:mode=1777",
-            "eclipse-mosquitto:2.0.22")
+        start_broker(config / "pki", container, port)
         broker = (port, config / "pki", container)
         with ExitStack() as resources:
             bridge_connection = connect(broker, "bridge", ["$share/ingestion/fleet/v1/+/up/+"])
@@ -545,12 +539,13 @@ def test_webots_signals_through_mqtt_kafka_flink_and_clickhouse(tmp_path):
             assert not dlq, [m.value().decode() for m in dlq]
             alerts, _ = topic_snapshot(bootstrap, topics["alerts"])
             events = [json.loads(m.value()) for m in alerts]
+            report["alerts"] = events
+            save_report()
             for vehicle in vehicles:
                 kinds = Counter(e["type"] for e in events if e["vehicleId"] == vehicle)
                 assert kinds["ODD_EXITED"] == 1 and kinds["ODD_SUSTAINED"] == 1, kinds
                 assert kinds["SENSOR_FAULT"] == kinds["UNPLANNED_STOP"] == 0, kinds
             assert len({e["eventId"] for e in events}) == len(events)
-            report["alerts"] = events
             report["dlq_records"] = 0
             report["flink"] = {}
             for role, job in jobs.items():

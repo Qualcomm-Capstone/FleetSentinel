@@ -129,9 +129,11 @@ class Collector:
         if anomaly and (type(event_us) is not int or event_us < 0):
             raise ValueError("anomaly sensor_time must be nonnegative integer microseconds")
         payload = encode_signal(row)
+        if not anomaly and self.policy.delivery_mode == "batch":
+            self.store.record_local(payload, now, delivery=(row["channel"], "signal"), sensor_time_us=event_us)
+            return None
         with self.store.atomic():
-            self.store.record_local(payload, now, delivery=(row["channel"], "signal")
-                                    if not anomaly and self.policy.delivery_mode == "batch" else None, sensor_time_us=event_us)
+            self.store.record_local(payload, now, sensor_time_us=event_us)
             policy = self.policy
             anomaly_until = self.anomaly_until_ms
             if anomaly:
@@ -185,6 +187,21 @@ class Collector:
         now = self.clock() if now_ms is None else now_ms
         self.store.record_local(encode_perception(row), now, kind="perception",
                                 delivery=("perception", "perception"), sensor_time_us=row["sensor_time"])
+
+    def journal_observations(self, observations, now_ms):
+        """Store a bounded group of normal batch-mode inputs under one receive time."""
+        if self.policy.delivery_mode != "batch" or not 1 <= len(observations) <= self.MAX_OBSERVATION_BATCH:
+            raise ValueError("expected a bounded batch of journal observations")
+        records = []
+        for kind, row in observations:
+            if kind == "signal":
+                channel, payload = row["channel"], encode_signal(row)
+            elif kind == "perception":
+                channel, payload = "perception", encode_perception(row)
+            else:
+                raise ValueError("unknown observation kind")
+            records.append((kind, payload, (channel, kind), row["sensor_time"]))
+        self.store.record_local_many(records, now_ms)
 
     def observe_batch(self, observations):
         """Commit already available normal samples together, without a wait timer.

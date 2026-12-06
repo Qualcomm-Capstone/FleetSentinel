@@ -6,6 +6,7 @@ This intentionally favors an auditable crash boundary over compression throughpu
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -25,6 +26,19 @@ from .telemetry_store import CapacityError
 
 MAGIC = b"\x89MCAP0\r\n"
 TAIL_BYTES = 50  # DataEnd (13), Footer (29), trailing magic (8)
+
+
+class _HashedFile(io.BufferedWriter):
+    """Hash exactly the MCAP bytes written, including its header and footer."""
+
+    def __init__(self, path):
+        super().__init__(io.FileIO(path, "xb"))
+        self.digest = hashlib.sha256()
+
+    def write(self, data):
+        size = super().write(data)
+        self.digest.update(memoryview(data)[:size])
+        return size
 
 
 def _encoded(record):
@@ -116,7 +130,7 @@ class RawRecorder:
                 raise CapacityError("single raw message exceeds segment rotation byte limit")
             self.store.ensure_space(needed, now_us=self.clock_us())
             self._file_id, path = self.store.begin_file(timestamp_us, self._metadata())
-            self._fp = path.open("xb")
+            self._fp = _HashedFile(path)
             sync_directory(self.store.root)
             self._writer = _writer(self._fp, self._metadata())
             self._start = timestamp_us
@@ -156,7 +170,8 @@ class RawRecorder:
         self._fp.flush()
         os.fsync(self._fp.fileno())
         self._fp.close()
-        self.store.seal_file(self._file_id, self._start, self._last + 1, self._metadata())
+        self.store.seal_file(self._file_id, self._start, self._last + 1, self._metadata(),
+                             sha256=self._fp.digest.hexdigest())
         self._fp = self._writer = self._file_id = None
         self._channels, self._count, self._channel_bytes, self._camera_ranges = {}, 0, {}, {}
 

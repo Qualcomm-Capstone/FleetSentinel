@@ -93,11 +93,23 @@ def test_crash_recovers_only_synced_messages_and_preserves_pin(spool):
     recorder._fp.close()
     recovered = RawStore(spool.telemetry, spool.root, clock_us=lambda: 1000)
     item = recovered.pending_files()[0]
+    assert item["sha256"] == hashlib.sha256(item["path"].read_bytes()).hexdigest()
     assert item["t_start_us"] == 10
     assert item["t_end_us"] == 21
     assert recovered.request_status("crash")["missing"] == [[0, 10], [21, 100]]
     with item["path"].open("rb") as stream:
         assert len(list(make_reader(stream).iter_messages())) == 2
+
+
+def test_normal_rotation_hashes_the_bytes_without_reopening_the_file(spool, monkeypatch):
+    def unexpected_read(path):
+        pytest.fail(f"reread closed MCAP: {path}")
+    monkeypatch.setattr("fleetsentinel_ingest.raw_store.file_sha256", unexpected_read)
+    record(spool, [5, 6, 20], rotation_us=10, upload_all=True)
+    files = spool.pending_files()
+    assert len(files) == 2
+    for item in files:
+        assert item["sha256"] == hashlib.sha256(item["path"].read_bytes()).hexdigest()
 
 
 def test_replay_rotates_self_contained_files_without_touching_source(spool, tmp_path):

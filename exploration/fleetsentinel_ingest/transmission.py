@@ -43,7 +43,7 @@ class TransmissionScheduler:
             rows = store.db.execute(
                 "SELECT r.id,p.kind,r.payload,r.created_ms,p.interval_ms "
                 "FROM delivery_pending p JOIN ring r ON r.id=p.ring_id "
-                "WHERE p.ready=1 ORDER BY r.id LIMIT ?", (limit,)).fetchall()
+                "WHERE p.ready=1 ORDER BY p.ring_id LIMIT ?", (limit,)).fetchall()
             for key, kind, payload, timestamp, interval in rows:
                 try:
                     store.enqueue("status", kind, payload, timestamp, interval)

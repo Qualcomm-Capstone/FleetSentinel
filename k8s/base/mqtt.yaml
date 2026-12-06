@@ -21,24 +21,28 @@ spec:
       labels: {app: mqtt}
     spec:
       automountServiceAccountToken: false
-      securityContext: {runAsUser: 1883, runAsGroup: 1883, fsGroup: 1883}
+      securityContext: {runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000}
       containers:
         - name: mqtt
-          image: eclipse-mosquitto:2.0.22
+          image: emqx:5.8.8
+          env:
+            - {name: EMQX_NODE__NAME, value: "emqx@127.0.0.1"}
+            - {name: ERL_AFLAGS, value: "-kernel inet_dist_use_interface {127,0,0,1}"}
           ports:
             - {name: mqtts, containerPort: 8883}
           resources:
-            requests: {cpu: 50m, memory: 32Mi}
-            limits: {memory: 128Mi}
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 768Mi}
           readinessProbe:
             tcpSocket: {port: mqtts}
           livenessProbe:
             tcpSocket: {port: mqtts}
             initialDelaySeconds: 15
           volumeMounts:
-            - {name: config, mountPath: /mosquitto/config, readOnly: true}
-            - {name: pki, mountPath: /mosquitto/config/pki, readOnly: true}
-            - {name: data, mountPath: /mosquitto/data}
+            - {name: config, mountPath: /opt/emqx/etc/emqx.conf, subPath: emqx.conf, readOnly: true}
+            - {name: config, mountPath: /opt/emqx/policy/acl.conf, subPath: acl.conf, readOnly: true}
+            - {name: pki, mountPath: /opt/emqx/tls, readOnly: true}
+            - {name: data, mountPath: /opt/emqx/data}
       volumes:
         - name: config
           configMap: {name: mqtt-config}

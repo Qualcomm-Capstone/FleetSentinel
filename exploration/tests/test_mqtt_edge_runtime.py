@@ -40,6 +40,42 @@ class FakeConnection:
         self.sent.clear()
 
 
+def test_disconnected_sender_skips_batch_reads_and_publishes_on_reconnect(tmp_path, monkeypatch):
+    with TelemetryStore(tmp_path / "edge.sqlite", "v1") as store:
+        store.enqueue("event", "signal", signal_payload(b"offline"), 1000)
+        conn = FakeConnection()
+        conn.online = False
+        runtime = EdgeRuntime(Collector(store), conn, queue.Queue())
+        with monkeypatch.context() as m:
+            m.setattr(store, "batch", lambda stream: pytest.fail("read outbox while offline"))
+            m.setattr(store, "pending_streams", lambda: pytest.fail("polled outbox while offline"))
+            for now in range(1000, 2000, 5):
+                runtime.tick(now, now)
+        assert store.pending() == 1
+        conn.online = True
+        runtime.tick(2000, 2000)
+        assert len(conn.sent) == 1
+        conn.ack_uploads()
+        runtime.tick(2005, 2005)
+        assert store.pending() == 0
+
+
+def test_publish_failure_backs_off_while_connection_still_reports_online(tmp_path):
+    with TelemetryStore(tmp_path / "edge.sqlite", "v1") as store:
+        store.enqueue("event", "signal", signal_payload(b"race"), 1000)
+        conn = FakeConnection()
+        attempts = []
+        def failed_publish(topic, payload):
+            attempts.append(payload)
+            raise ConnectionError("publish failed")
+        conn.publish = failed_publish
+        runtime = EdgeRuntime(Collector(store), conn, queue.Queue())
+        for now in (1000, 1005, 5999, 6000):
+            runtime.tick(now, now)
+        assert len(attempts) == 2 and attempts[0] == attempts[1]
+        assert store.pending() == 1
+
+
 @pytest.mark.parametrize("count", [1, 32, 128])
 def test_given_available_samples_when_tick_runs_then_bounded_group_commits(tmp_path, count):
     with TelemetryStore(tmp_path / "edge.sqlite", "v1") as store:

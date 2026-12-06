@@ -33,7 +33,7 @@ Qualcomm 기업 연계 캡스톤 [AutoNotify](https://github.com/Qualcomm-Capsto
 
 | 구분 | 기술 |
 |---|---|
-| 차량 수집·통신 | Python 3.12, SQLite, MQTT 5, Protobuf |
+| 차량 수집·통신 | Python 3.12, SQLite, MQTT 5 (EMQX), Protobuf |
 | 스트림 처리 | Apache Kafka, Apache Flink |
 | 저장소 | ClickHouse, PostgreSQL, MinIO |
 | 관제 API·화면 | Java 21, Spring Boot 4, TypeScript, React, MapLibre GL |

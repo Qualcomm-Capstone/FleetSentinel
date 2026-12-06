@@ -28,13 +28,14 @@ class EdgePump:
 
     def tick(self, now_ms):
         # One batch per stream per tick: priority without starving history.
+        pending = self.store.pending_streams()
         for stream in STREAMS:
-            if now_ms < self.next_send.get(stream, 0):
+            if stream not in pending or now_ms < self.next_send.get(stream, 0):
                 continue
             batch = self.store.batch(stream)
             if batch:
-                self.publish(batch.topic(), batch.wire())
                 self.next_send[stream] = now_ms + self.retry_ms
+                self.publish(batch.topic(), batch.wire())
 
     def receive(self, topic, payload):
         prefix = f"fleet/v1/{self.store.vehicle_id}/ack/"
@@ -71,8 +72,9 @@ class EdgeRuntime:
             pass  # Report publishing may fail; the command receipt is durable.
         except StorageFullError as exc:
             LOG.warning("Command/ACK storage paused: %s; sender must retry", exc)
-        self._schedule(now_ms)
-        self._send(monotonic_ms)
+        if self.pending or not self.samples.empty():
+            self._schedule(now_ms)
+            self._send(monotonic_ms)
         admitted = 0
         while admitted < 128:
             if not self.pending:
@@ -135,6 +137,10 @@ class EdgeRuntime:
             LOG.warning("Transmission scheduling paused: %s", exc)
 
     def _send(self, now_ms):
+        if not getattr(self.connection, "online", True):
+            # The outbox is durable. Retry immediately when the link returns.
+            self.pump.next_send.clear()
+            return
         try:
             self.pump.tick(now_ms)
         except ConnectionError:
@@ -262,13 +268,20 @@ class Connection:
 
     def start(self):
         properties = Properties(PacketTypes.CONNECT)
-        properties.SessionExpiryInterval = 3600
+        # EMQX 5.8 requires an in-memory session for shared subscriptions.
+        # Vehicles retry unconfirmed batches from SQLite while the bridge resubscribes on connect.
+        shared = any(topic.startswith("$share/") for topic in self.subscriptions)
+        properties.SessionExpiryInterval = 0 if shared else 3600
         properties.MaximumPacketSize = MAX_CONTROL_BYTES + 1024
-        self.client.connect_async(self.host, self.port, keepalive=60, clean_start=False, properties=properties)
+        self.client.connect_async(self.host, self.port, keepalive=60, clean_start=shared, properties=properties)
         self.client.loop_start()
 
+    @property
+    def online(self):
+        return self.client.is_connected()
+
     def publish(self, topic, payload):
-        if not self.client.is_connected():
+        if not self.online:
             raise ConnectionError("MQTT disconnected")
         properties = Properties(PacketTypes.PUBLISH)
         properties.MessageExpiryInterval = 60

@@ -71,17 +71,21 @@ class ClipUploadIT {
                 mqttPki.toString(), VEHICLE, "vehicle-0002").redirectErrorStream(true).start();
         String mqttOutput = new String(generate.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         assertThat(generate.waitFor()).as(mqttOutput).isZero();
-        broker = new GenericContainer<>("eclipse-mosquitto:2.0.22")
-                .withCreateContainerCmdModifier(cmd -> cmd.withUser("0"))
-                .withCopyFileToContainer(MountableFile.forHostPath(Path.of("..", "infra", "mqtt", "mosquitto.conf")), "/mosquitto/config/mosquitto.conf")
-                .withCopyFileToContainer(MountableFile.forHostPath(Path.of("..", "infra", "mqtt", "acl")), "/mosquitto/config/acl")
-                .withCopyFileToContainer(MountableFile.forHostPath(mqttPki), "/mosquitto/config/pki")
+        broker = new GenericContainer<>("emqx:5.8.8")
+                .withEnv("EMQX_NODE__NAME", "emqx@127.0.0.1")
+                .withEnv("ERL_AFLAGS", "-kernel inet_dist_use_interface {127,0,0,1}")
+                .withCopyFileToContainer(MountableFile.forHostPath(Path.of("..", "infra", "mqtt", "emqx.conf")), "/opt/emqx/etc/emqx.conf")
+                .withCopyFileToContainer(MountableFile.forHostPath(Path.of("..", "infra", "mqtt", "acl.conf")), "/opt/emqx/policy/acl.conf")
+                .withCopyFileToContainer(MountableFile.forHostPath(mqttPki.resolve("ca.crt"), 0644), "/opt/emqx/tls/ca.crt")
+                .withCopyFileToContainer(MountableFile.forHostPath(mqttPki.resolve("server.crt"), 0644), "/opt/emqx/tls/server.crt")
+                .withCopyFileToContainer(MountableFile.forHostPath(mqttPki.resolve("server.key"), 0644), "/opt/emqx/tls/server.key")
                 .withExposedPorts(8883);
         // Docker-assigned ports can change on restart; recovery assumes a stable broker endpoint.
         try (var port = new java.net.ServerSocket(0)) {
             broker.setPortBindings(List.of("127.0.0.1:" + port.getLocalPort() + ":8883"));
         }
         broker.start();
+        awaitBrokerListener();
         first = application();
         second = application();
         store = first.getBean(ClipStore.class);
@@ -161,6 +165,7 @@ class ClipUploadIT {
             client.close();
             replies.remove(client);
         }
+        awaitBrokerListener();
         vehicle1 = mqttClient(VEHICLE);
         vehicle2 = mqttClient("vehicle-0002");
         // Gateway endpoints must reconnect and restore their shared subscription themselves.
@@ -554,6 +559,14 @@ class ClipUploadIT {
         var ssl = SSLContext.getInstance("TLS"); ssl.init(keyManagers, tm.getTrustManagers(), null);
         return ssl;
     }
+    private void awaitBrokerListener() {
+        await().atMost(Duration.ofSeconds(30)).ignoreExceptions().until(() -> {
+            var listeners = broker.execInContainer("/opt/emqx/bin/emqx", "ctl", "listeners");
+            return listeners.getExitCode() == 0 && listeners.getStdout().lines()
+                    .anyMatch(line -> line.contains("running") && line.endsWith(": true"));
+        });
+    }
+
     private MqttClient mqttClient(String vehicle) throws Exception {
         String id = vehicle == null ? "anonymous" : vehicle;
         var client = new MqttClient("ssl://localhost:" + broker.getMappedPort(8883), id, new MemoryPersistence());

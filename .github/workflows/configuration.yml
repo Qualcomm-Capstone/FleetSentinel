@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check local Compose defaults
         if: inputs.target == 'local'
-        run: docker compose --env-file /dev/null -f infra/docker-compose.yml --profile sql config --quiet
+        run: docker compose --env-file /dev/null -f infra/docker-compose.yml --profile sql --profile mqtt config --quiet
       - name: Check cloud configuration
         if: inputs.target == 'cloud'
         env:

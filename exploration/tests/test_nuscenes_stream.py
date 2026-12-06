@@ -4,6 +4,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from mcap.reader import make_reader
 
 from fleetsentinel_ingest.collection_policy import Collector, Policy
@@ -126,6 +127,62 @@ def test_future_raw_file_is_not_read_before_its_timestamp(tmp_path):
         assert player.tick(1050, 50000) == 2
         assert not player.done
         recorder.close()
+
+
+def test_sensor_reader_preserves_in_dataset_links_and_rejects_escapes(tmp_path):
+    from fleetsentinel_ingest.nuscenes_player import SensorEvent, open_sensor_files
+
+    root = tmp_path / "dataset"
+    frames = root / "samples" / "front"
+    frames.mkdir(parents=True)
+    (frames / "frame.jpg").write_bytes(b"frame")
+    (root / "alias").symlink_to(frames, target_is_directory=True)
+    (frames / "link.jpg").symlink_to("frame.jpg")
+    (root / "outside").symlink_to(tmp_path, target_is_directory=True)
+    with open_sensor_files(root) as reader:
+        for name in ("samples/front/frame.jpg", "samples/front/link.jpg", "alias/frame.jpg"):
+            assert reader(SensorEvent(0, "raw", "camera", filename=name)) == b"frame"
+        with pytest.raises(ValueError, match="escapes dataset"):
+            reader(SensorEvent(0, "raw", "camera", filename="outside/other"))
+
+
+def test_due_batch_retries_a_prefix_and_resumes_at_the_committed_cursor(tmp_path):
+    from fleetsentinel_ingest.nuscenes_player import SensorEvent
+    from fleetsentinel_ingest.telemetry_store import CapacityError
+
+    row = dict(scene_id="test", channel="bus", values_num={}, values_str={}, values_vec={})
+    events = [SensorEvent(t, "signal", "bus", row=row) for t in (1, 2, 3, 1000)]
+
+    def player(store):
+        return SceneReplay(events, Collector(store), RawRecorder(RawStore(store, tmp_path / "raw")),
+                           source_id="test", dataroot=tmp_path, epoch_us=1, monotonic_us=0)
+
+    path = tmp_path / "edge.sqlite"
+    with TelemetryStore(path, "v1") as store:
+        replay = player(store)
+        save = store.set_meta
+        attempted = []
+
+        def full(key, value):
+            if key == "scene_replay":
+                attempted.append(json.loads(value)["cursor"])
+                if attempted[-1] > 0:
+                    raise CapacityError("checkpoint full")
+            save(key, value)
+
+        store.set_meta = full
+        assert replay.tick(1000, 10) == 1
+        assert replay.blocked and attempted[0] == 2
+        assert store.ring_count() == 1
+        assert json.loads(store.get_meta("scene_replay"))["cursor"] == 0
+    with TelemetryStore(path, "v1") as store:
+        replay = player(store)
+        assert replay.tick(1001, 10) == 2
+        assert not replay.done
+        assert replay.tick(1002, 2000) == 1
+        assert store.ring_count() == 4 and replay.done
+        stamps = store.db.execute("SELECT sensor_time_us FROM ring ORDER BY id").fetchall()
+        assert stamps == [(1,), (2,), (3,), (1000,)]
 
 
 def test_raw_focus_seals_current_partial_without_waiting_for_normal_timer(tmp_path):

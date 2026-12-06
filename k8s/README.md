@@ -1,6 +1,6 @@
 # 로컬 Kubernetes 배포
 
-`clips-local`은 개발 PC에서 차량 시뮬레이터의 MQTT 수집과 원본 클립 업로드를 시험하는 kind 구성이다. 신호는 브로커와 bridge를 거쳐 Kafka로 들어가고, 차량은 게이트웨이에서 발급한 서명 URL로 원본을 MinIO에 올린다. Flink와 ClickHouse 검증에는 별도의 [모니터링 클러스터](overlays/flink-monitoring/README.md)를 사용한다.
+`clips-local`은 개발 PC에서 차량 시뮬레이터의 MQTT 수집과 원본 클립 업로드를 시험하는 kind 구성이다. 신호는 EMQX와 bridge를 거쳐 Kafka로 들어가고, 차량은 게이트웨이에서 발급한 서명 URL로 원본을 MinIO에 올린다. Flink와 ClickHouse 검증에는 별도의 [모니터링 클러스터](overlays/flink-monitoring/README.md)를 사용한다.
 
 ## 시작
 

@@ -52,6 +52,29 @@ x-flink-job-env: &flink-job-env
   STORAGE_GROUP: ${STORAGE_GROUP:-fleetsentinel-storage}
 
 services:
+  mqtt:
+    profiles: [mqtt]
+    image: emqx:5.8.8
+    networks: [fleet]
+    environment:
+      EMQX_NODE__NAME: emqx@127.0.0.1
+      ERL_AFLAGS: "-kernel inet_dist_use_interface {127,0,0,1}"
+    ports:
+      - "127.0.0.1:${MQTT_PORT:-8883}:8883"
+    volumes:
+      - ./mqtt/emqx.conf:/opt/emqx/etc/emqx.conf:ro
+      - ./mqtt/acl.conf:/opt/emqx/policy/acl.conf:ro
+      - ${MQTT_BROKER_PKI:-../mqtt-local/broker-pki}/ca.crt:/opt/emqx/tls/ca.crt:ro
+      - ${MQTT_BROKER_PKI:-../mqtt-local/broker-pki}/server.crt:/opt/emqx/tls/server.crt:ro
+      - ${MQTT_BROKER_PKI:-../mqtt-local/broker-pki}/server.key:/opt/emqx/tls/server.key:ro
+      - emqx-data:/opt/emqx/data
+    healthcheck:
+      test: ["CMD", "/opt/emqx/bin/emqx", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
   # 업로드 작업/참조 outbox용 개발 DB. 운영은 별도 HA/백업 구성이 필요하다.
   postgres:
     image: postgres:17.11-alpine
@@ -373,6 +396,7 @@ networks:
     name: fleet
 
 volumes:
+  emqx-data:
   postgres-data:
   kafka1-data:
   kafka2-data:

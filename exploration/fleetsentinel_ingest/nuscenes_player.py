@@ -1,6 +1,9 @@
 """Individual, timestamp-ordered nuScenes events; no scene MCAP prerequisite."""
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+import errno
 from heapq import merge
+import os
 from pathlib import Path
 
 from .mcap_writer import _raw_topic
@@ -24,6 +27,44 @@ class SensorEvent:
         if not path.is_relative_to(root):
             raise ValueError("sensor file escapes dataset root")
         return path.read_bytes()
+
+
+@contextmanager
+def open_sensor_files(dataroot):
+    """Reuse directory descriptors for the read-only samples/ and sweeps/ trees."""
+    root = Path(dataroot).resolve()
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    with ExitStack() as files:
+        directories = {}
+
+        def open_directory(parts):
+            if parts not in directories:
+                if parts:
+                    parent = open_directory(parts[:-1])
+                    fd = os.open(parts[-1], directory_flags, dir_fd=parent)
+                else:
+                    fd = os.open(root, directory_flags)
+                files.callback(os.close, fd)
+                directories[parts] = fd
+            return directories[parts]
+
+        def read(event):
+            path = Path(event.filename)
+            parents = path.parts[:-1]
+            if (path.is_absolute() or ".." in path.parts
+                    or (parents not in directories and len(directories) + len(parents) + 1 > 64)):
+                return event.raw_bytes(root)
+            try:
+                fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=open_directory(parents))
+            except OSError as exc:
+                if exc.errno not in (errno.ELOOP, errno.ENOTDIR):
+                    raise
+                # Preserve datasets with symlinks and verify their resolved target.
+                return event.raw_bytes(root)
+            with os.fdopen(fd, "rb") as stream:
+                return stream.read()
+
+        yield read
 
 
 def scene_calibration(nusc, scene):

@@ -67,6 +67,7 @@ class TelemetryStore:
                 ring_id INTEGER PRIMARY KEY, channel TEXT NOT NULL, kind TEXT NOT NULL,
                 ready INTEGER NOT NULL DEFAULT 0, interval_ms INTEGER NOT NULL DEFAULT 1000);
             CREATE INDEX IF NOT EXISTS delivery_channel ON delivery_pending(ready,channel,ring_id);
+            CREATE INDEX IF NOT EXISTS delivery_ready ON delivery_pending(ready,ring_id) WHERE ready=1;
             CREATE TABLE IF NOT EXISTS raw_export_context_refs (
                 request_id TEXT NOT NULL, record_id INTEGER NOT NULL, PRIMARY KEY(request_id,record_id));
             CREATE INDEX IF NOT EXISTS export_context_record ON raw_export_context_refs(record_id);
@@ -122,7 +123,8 @@ class TelemetryStore:
             return row[0] if row else None
 
     def set_meta(self, key, value):
-        self.db.execute("INSERT OR REPLACE INTO meta VALUES (?,?)", (key, value))
+        self.db.execute("INSERT INTO meta(key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE "
+                        "SET value=excluded.value WHERE meta.value IS NOT excluded.value", (key, value))
 
     def enqueue(self, stream, kind, payload, created_ms, interval_ms=1000):
         if stream not in STREAMS:
@@ -190,13 +192,26 @@ class TelemetryStore:
             return self.db.execute("SELECT COUNT(*) FROM outbox" + (" WHERE stream=?" if stream else ""),
                                    (stream,) if stream else ()).fetchone()[0]
 
+    def pending_streams(self):
+        with self.lock:
+            # One indexed existence check per allocated stream, independent of backlog size.
+            return {row[0] for row in self.db.execute(
+                "SELECT c.stream FROM counters c WHERE EXISTS "
+                "(SELECT 1 FROM outbox o WHERE o.stream=c.stream)")}
+
     def record_local(self, payload, now_ms, *, delivery=None, kind="signal", sensor_time_us=None):
+        self.record_local_many(((kind, payload, delivery, sensor_time_us),), now_ms)
+
+    def record_local_many(self, records, now_ms):
+        # All rows share the receive time. Apply retention and the byte budget
+        # once, in the same transaction that pins the new delivery records.
         with self.atomic():
-            cursor = self.db.execute("INSERT INTO ring(created_ms,payload,kind,sensor_time_us) VALUES (?,?,?,?)", (now_ms, payload, kind, sensor_time_us))
-            if delivery is not None:
-                channel, kind = delivery
-                self.db.execute("INSERT INTO delivery_pending(ring_id,channel,kind) VALUES (?,?,?)",
-                                (cursor.lastrowid, channel, kind))
+            for kind, payload, delivery, sensor_time_us in records:
+                cursor = self.db.execute("INSERT INTO ring(created_ms,payload,kind,sensor_time_us) VALUES (?,?,?,?)",
+                                         (now_ms, payload, kind, sensor_time_us))
+                if delivery is not None:
+                    self.db.execute("INSERT INTO delivery_pending(ring_id,channel,kind) VALUES (?,?,?)",
+                                    (cursor.lastrowid, *delivery))
             self.prune_ring(now_ms)
             size = self.db.execute("SELECT bytes FROM usage WHERE name='ring'").fetchone()[0]
             while size > self.max_ring_bytes:

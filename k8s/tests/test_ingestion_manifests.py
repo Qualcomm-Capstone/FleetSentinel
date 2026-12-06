@@ -38,9 +38,15 @@ def test_broker_persists_sessions_and_requires_certificate_topic_identity(resour
     assert broker['spec']['volumeClaimTemplates']
     config = next(v['data'] for (kind, name), v in resources.items()
                   if kind == 'ConfigMap' and name.startswith('mqtt-config-'))
-    for line in ('require_certificate true', 'allow_anonymous false', 'use_username_as_clientid true'):
-        assert line in config['mosquitto.conf']
-    assert 'fleet/v1/%u/clip/request' in config['acl']
+    container = broker['spec']['template']['spec']['containers'][0]
+    assert container['image'] == 'emqx:5.8.8'
+    assert container['volumeMounts'][-1]['mountPath'] == '/opt/emqx/data'
+    for line in ('verify = verify_peer', 'fail_if_no_peer_cert = true', 'peer_cert_as_username = cn',
+                 'peer_cert_as_clientid = cn', 'durable_sessions.enable = true',
+                 'durable_sessions.idle_poll_interval = 200ms'):
+        assert line in config['emqx.conf']
+    assert 'fleet/v1/${username}/clip/request' in config['acl.conf']
+    assert config['acl.conf'].rstrip().endswith('{deny, all}.')
     assert resources['Service', 'mqtt']['spec']['ports'][0]['nodePort'] == 30883
 
 def test_presigned_https_endpoint_and_proxy_preserve_signature(resources):

@@ -52,7 +52,7 @@ docker build -t fleetsentinel/gateway:0.1.0 gateway
 docker build -f infra/mqtt-bridge.Dockerfile -t fleetsentinel/mqtt-bridge:0.1.0 .
 "$kind_bin" load docker-image --name "$cluster" fleetsentinel/gateway:0.1.0 fleetsentinel/mqtt-bridge:0.1.0
 # Reuse available local images; missing images are pulled by Kubernetes.
-for image in eclipse-mosquitto:2.0.22 nginx:1.30.6-alpine postgres:17.11-alpine \
+for image in emqx:5.8.8 nginx:1.30.6-alpine postgres:17.11-alpine \
              apache/kafka:4.0.0 minio/minio:RELEASE.2025-04-08T15-41-24Z minio/mc:RELEASE.2025-04-08T15-39-49Z; do
   if docker image inspect "$image" >/dev/null 2>&1; then
     "$kind_bin" load docker-image --name "$cluster" "$image"

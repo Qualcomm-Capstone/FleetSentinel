@@ -122,10 +122,10 @@ up: ## 스택 기동 (헬시까지 대기)
 	@$(COMPOSE) up -d --wait; rc=$$?; $(COMPOSE) ps; exit $$rc
 
 down: ## 스택 종료 (볼륨 유지)
-	$(COMPOSE) --profile sql down
+	$(COMPOSE) --profile sql --profile mqtt down
 
 clean: ## 스택 종료 + 볼륨/데이터 삭제
-	$(COMPOSE) --profile sql down -v
+	$(COMPOSE) --profile sql --profile mqtt down -v
 
 restart: down up ## 재기동
 
@@ -163,6 +163,15 @@ gateway: ## 게이트웨이 기동 (MQTT 클립 제어 · gRPC 9090 · 관리 HT
 	$(GRADLE) :gateway:bootJar
 	$(ENV_RUN) "FLEETSENTINEL_PKI=$(PKI)" "MQTT_PKI=$(MQTT_PKI)" \
 	  SPRING_PROFILES_ACTIVE=local -- "$(JAVA21_BIN)" -jar gateway/build/libs/gateway-0.1.0.jar
+
+.PHONY: mqtt-broker
+mqtt-broker: ## 개발용 mTLS 인증서로 로컬 EMQX 기동
+	$(ENV_RUN) "MQTT_PKI=$(MQTT_PKI)" -- bash -ec ' \
+	  if [ ! -e "$$MQTT_PKI" ]; then bash scripts/gen-mqtt-certs.sh "$$MQTT_PKI" vehicle-0001 vehicle-0002; fi; \
+	  export MQTT_BROKER_PKI="$${MQTT_BROKER_PKI:-$$PWD/mqtt-local/broker-pki}"; \
+	  [[ "$$MQTT_BROKER_PKI" = /* ]] || MQTT_BROKER_PKI="$$PWD/$$MQTT_BROKER_PKI"; \
+	  bash scripts/prepare-mqtt-broker-pki.sh "$$MQTT_PKI" "$$MQTT_BROKER_PKI"; \
+	  $(COMPOSE) --profile mqtt up -d --wait mqtt'
 
 ship: ## nuScenes 신호·객체 메타데이터 → WAL → 게이트웨이 → Kafka 종단 재생
 	cd exploration && PYTHONPATH=. .venv/bin/python scripts/ship_to_gateway.py \

@@ -48,7 +48,7 @@ nuScenes mini 10장면의 원본 크기를 전체 주행 구간 196.5초로 나�
 ```mermaid
 flowchart TD
     EDGE["차량 수집기"] -->|신호 · 객체| OUTBOX["SQLite 이력 · outbox"]
-    OUTBOX --> MQTT["MQTT 5 · 수집 bridge"]
+    OUTBOX --> MQTT["MQTT 5 (EMQX) · 수집 bridge"]
     MQTT --> KAFKA["Kafka"]
     MQTT -->|Kafka 저장 확인| OUTBOX
     EDGE -->|센서 원본| MCAP["차량 MCAP"]
@@ -57,7 +57,7 @@ flowchart TD
     REF -->|파일 참조| KAFKA
 ```
 
-차량 수집기는 신호·객체를 SQLite에 기록하고, 정책에 따라 전송할 관측을 outbox에 넣는다. MQTT는 차량 업링크와 명령 하행에 같은 연결을 쓰고, 브로커가 차량별 토픽·구독·세션을 관리한다. 기존 gRPC 경로는 WAL 재생과 누적 저장 확인(CACK)에 사용한다. [차량 데이터 수집과 재생](../exploration/README.md)
+차량 수집기는 신호·객체를 SQLite에 기록하고, 정책에 따라 전송할 관측을 outbox에 넣는다. MQTT는 차량 업링크와 명령 하행에 같은 연결을 쓰고, EMQX가 차량별 토픽·구독·세션을 관리한다. 기존 gRPC 경로는 WAL 재생과 누적 저장 확인(CACK)에 사용한다. [차량 데이터 수집과 재생](../exploration/README.md)
 
 ### 3.2 실시간 데이터 처리
 
@@ -140,7 +140,7 @@ flowchart LR
 ```mermaid
 sequenceDiagram
     participant V as 차량
-    participant M as MQTT
+    participant M as EMQX
     participant B as Bridge
     participant K as Kafka
     V->>V: SQLite outbox에 기록
