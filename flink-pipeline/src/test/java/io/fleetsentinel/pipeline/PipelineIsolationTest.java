@@ -13,7 +13,7 @@ class PipelineIsolationTest {
             "bootstrap", "unused:9092",
             "topic", "telemetry.records",
             "alert-topic", "fleet.alerts",
-            "odd-bounds", "test=0.0,1.0,0.0,1.0"));
+            "odd-bounds", "test=0.0,1.0,0.0,1.0;second=2.0,3.0,2.0,3.0"));
 
     @Test
     void alertGraphHasNoClickHouseSink() {
@@ -21,10 +21,11 @@ class PipelineIsolationTest {
 
         AlertPipeline.build(env, ALERT_PARAMETERS);
 
-        String graph = env.getStreamGraph().getStreamingPlanAsJSON();
-        assertThat(graph)
-                .contains("kafka-alert-input", "alerts-kafka")
-                .doesNotContain("clickhouse", "kafka-storage-input");
+        var graph = env.getStreamGraph();
+        assertThat(graph.getSourceIDs()).hasSize(1);
+        assertThat(graph.getStreamingPlanAsJSON())
+                .contains("kafka-alert-input", "dedup", "odd-boundary", "vehicle-monitor", "alerts-kafka")
+                .doesNotContain("clickhouse", "kafka-storage-input", "Sink: dlq");
     }
 
     @Test
@@ -36,9 +37,10 @@ class PipelineIsolationTest {
                 "topic", "telemetry.records",
                 "clickhouse", "jdbc:ch://unused:8123/fleet")));
 
-        String graph = env.getStreamGraph().getStreamingPlanAsJSON();
-        assertThat(graph)
-                .contains("kafka-storage-input", "clickhouse")
+        var graph = env.getStreamGraph();
+        assertThat(graph.getSourceIDs()).hasSize(1);
+        assertThat(graph.getStreamingPlanAsJSON())
+                .contains("kafka-storage-input", "dedup", "clickhouse", "dlq")
                 .doesNotContain("alerts-kafka", "odd-boundary", "vehicle-monitor");
     }
 

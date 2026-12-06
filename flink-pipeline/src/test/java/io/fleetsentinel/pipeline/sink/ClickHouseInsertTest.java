@@ -22,6 +22,8 @@ import org.apache.flink.api.common.ExecutionConfig;
 import org.apache.flink.api.common.typeinfo.TypeInformation;
 import org.apache.flink.core.memory.DataInputDeserializer;
 import org.apache.flink.core.memory.DataOutputSerializer;
+import org.apache.flink.streaming.api.operators.StreamSink;
+import org.apache.flink.streaming.util.OneInputStreamOperatorTestHarness;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 
@@ -89,14 +91,12 @@ class ClickHouseInsertTest {
         var perception = perception();
         var segment = segment().build();
 
-        var sink = new ClickHouseSink(url, "fleet", "fleet", 3);
-        try {
-            sink.open(null);
-            sink.invoke(TelemetryRecordMapper.signal(identity, signal, 0.0, null), null);
-            sink.invoke(TelemetryRecordMapper.perception(identity, perception, null, 0.0), null);
-            sink.invoke(TelemetryRecordMapper.segment(identity, segment), null);
-        } finally {
-            sink.close();
+        try (var harness = sinkHarness(url, 3)) {
+            harness.open();
+            harness.processElement(TelemetryRecordMapper.signal(identity, signal, 0.0, null), 0);
+            harness.processElement(TelemetryRecordMapper.perception(identity, perception, null, 0.0), 0);
+            harness.processElement(TelemetryRecordMapper.segment(identity, segment), 0);
+            assertThat(signalCount(url, vehicle)).isEqualTo(1);
         }
         var properties = new Properties();
         properties.setProperty("user", "fleet");
@@ -146,6 +146,80 @@ class ClickHouseInsertTest {
                 assertThat(rows.getInt(4)).isEqualTo(1);
                 assertThat(rows.getString(5)).isEqualTo("UPLOADED");
                 assertThat(rows.next()).isFalse();
+            }
+        }
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "RUN_CLICKHOUSE_INTEGRATION", matches = "1")
+    void flushesAnIdleTailAtFirstRowsDeadlineAndRearmsAfterCheckpoint() throws Exception {
+        String url = System.getenv("CLICKHOUSE_TEST_URL");
+        String vehicle = "flush-regression-" + UUID.randomUUID();
+        try (var harness = sinkHarness(url, 1000)) {
+            harness.open();
+            harness.setProcessingTime(1000);
+            harness.processElement(signalRow(vehicle, 1), 0);
+            harness.setProcessingTime(1499);
+            harness.processElement(signalRow(vehicle, 2), 0);
+            assertThat(signalCount(url, vehicle)).isZero();
+            harness.setProcessingTime(1500);
+            assertThat(signalCount(url, vehicle)).isEqualTo(2);
+
+            harness.setProcessingTime(2000);
+            harness.processElement(signalRow(vehicle, 3), 0);
+            harness.snapshot(1, 2000);
+            assertThat(signalCount(url, vehicle)).isEqualTo(3);
+            harness.setProcessingTime(2250);
+            harness.processElement(signalRow(vehicle, 4), 0);
+            harness.setProcessingTime(2500);
+            assertThat(signalCount(url, vehicle)).isEqualTo(3);
+            harness.setProcessingTime(2750);
+            assertThat(signalCount(url, vehicle)).isEqualTo(4);
+        }
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "RUN_CLICKHOUSE_INTEGRATION", matches = "1")
+    void fullBatchWritesImmediatelyAndNextRowGetsItsOwnDeadline() throws Exception {
+        String url = System.getenv("CLICKHOUSE_TEST_URL");
+        String vehicle = "batch-regression-" + UUID.randomUUID();
+        try (var harness = sinkHarness(url, 1000)) {
+            harness.open();
+            harness.setProcessingTime(1000);
+            for (int seq = 1; seq < 1000; seq++) {
+                harness.processElement(signalRow(vehicle, seq), 0);
+            }
+            assertThat(signalCount(url, vehicle)).isZero();
+            harness.processElement(signalRow(vehicle, 1000), 0);
+            assertThat(signalCount(url, vehicle)).isEqualTo(1000);
+
+            harness.setProcessingTime(1200);
+            harness.processElement(signalRow(vehicle, 1001), 0);
+            harness.setProcessingTime(1500);
+            assertThat(signalCount(url, vehicle)).isEqualTo(1000);
+            harness.setProcessingTime(1700);
+            assertThat(signalCount(url, vehicle)).isEqualTo(1001);
+        }
+    }
+
+    private static OneInputStreamOperatorTestHarness<Decoded, Object> sinkHarness(String url, int batchSize)
+            throws Exception {
+        var sink = new ClickHouseSink(url, "fleet", "fleet", batchSize);
+        return new OneInputStreamOperatorTestHarness<>(new StreamSink<>(sink));
+    }
+
+    private static Decoded signalRow(String vehicle, long seq) {
+        var identity = new Envelope(vehicle, "boot", seq, "test", new byte[0], "test");
+        return TelemetryRecordMapper.signal(identity, signal().build(), 0.0, null);
+    }
+
+    private static long signalCount(String url, String vehicle) throws Exception {
+        try (var conn = java.sql.DriverManager.getConnection(url, "fleet", "fleet");
+             var stmt = conn.prepareStatement("SELECT count() FROM fleet.signals_raw WHERE vehicle_id = ?")) {
+            stmt.setString(1, vehicle);
+            try (var result = stmt.executeQuery()) {
+                result.next();
+                return result.getLong(1);
             }
         }
     }

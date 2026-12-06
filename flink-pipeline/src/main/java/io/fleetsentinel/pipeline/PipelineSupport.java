@@ -10,8 +10,9 @@ import io.fleetsentinel.pipeline.model.Envelope;
 import io.fleetsentinel.pipeline.transform.DecodeFunction;
 import java.time.Duration;
 import org.apache.flink.api.common.eventtime.WatermarkStrategy;
-import org.apache.kafka.common.header.internals.RecordHeaders;
+import org.apache.flink.api.common.serialization.ByteArraySchema;
 import org.apache.flink.api.common.typeinfo.TypeInformation;
+import org.apache.flink.api.common.typeinfo.Types;
 import org.apache.flink.configuration.ExternalizedCheckpointRetention;
 import org.apache.flink.connector.base.DeliveryGuarantee;
 import org.apache.flink.connector.kafka.sink.KafkaRecordSerializationSchema;
@@ -19,12 +20,14 @@ import org.apache.flink.connector.kafka.sink.KafkaSink;
 import org.apache.flink.connector.kafka.source.KafkaSource;
 import org.apache.flink.connector.kafka.source.enumerator.initializer.OffsetsInitializer;
 import org.apache.flink.streaming.api.datastream.DataStream;
+import org.apache.flink.streaming.api.datastream.DataStreamSink;
 import org.apache.flink.streaming.api.datastream.SingleOutputStreamOperator;
 import org.apache.flink.streaming.api.environment.CheckpointConfig;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
 import org.apache.flink.util.OutputTag;
 import org.apache.flink.util.ParameterTool;
 import org.apache.kafka.clients.consumer.OffsetResetStrategy;
+import org.apache.kafka.common.header.internals.RecordHeaders;
 
 /** Shared, deterministic topology construction for the independently deployed jobs. */
 public final class PipelineSupport {
@@ -50,18 +53,18 @@ public final class PipelineSupport {
     public static SingleOutputStreamOperator<Decoded> decoded(
             StreamExecutionEnvironment env,
             ParameterTool parameters,
-            String consumerGroup,
-            String sourceName) {
+            boolean storage) {
         String bootstrap = parameters.get("bootstrap", "localhost:29092");
+        String sourceName = storage ? "kafka-storage-input" : "kafka-alert-input";
 
         KafkaSource<Envelope> source = KafkaSource.<Envelope>builder()
                 .setBootstrapServers(bootstrap)
                 .setTopics(parameters.get("topic", "telemetry.records"))
-                .setGroupId(consumerGroup)
+                .setGroupId(parameters.getRequired("group"))
                 // Resume the independent consumer group after redeploy. Only a brand-new group
                 // falls back to the retained log's earliest offset.
                 .setStartingOffsets(OffsetsInitializer.committedOffsets(OffsetResetStrategy.EARLIEST))
-                .setDeserializer(new EnvelopeDeserializer())
+                .setDeserializer(storage ? new EnvelopeDeserializer() : EnvelopeDeserializer.forAlerts())
                 .build();
 
         DataStream<Envelope> raw = env.fromSource(
@@ -75,20 +78,18 @@ public final class PipelineSupport {
 
     static SingleOutputStreamOperator<Decoded> deduplicate(
             SingleOutputStreamOperator<Decoded> validated, ParameterTool parameters) {
-        return validated.keyBy(Decoded::dedupKey)
+        return validated.keyBy(Decoded::dedupKey, Types.STRING)
                 .process(new DedupFunction(parameters.getInt("dedup-window", SeqWindow.DEFAULT_WINDOW)))
                 .name("dedup")
                 .uid("dedup");
     }
 
-    public static void addDlqSink(
-            SingleOutputStreamOperator<Decoded> decoded, ParameterTool parameters) {
-        decoded.getSideOutput(DLQ)
-                .sinkTo(KafkaSink.<DlqRecord>builder()
+    static DataStreamSink<byte[]> addDlqSink(DataStream<byte[]> rejected, ParameterTool parameters) {
+        return rejected.sinkTo(KafkaSink.<byte[]>builder()
                         .setBootstrapServers(parameters.get("bootstrap", "localhost:29092"))
                         .setRecordSerializer(KafkaRecordSerializationSchema.builder()
                                 .setTopic(parameters.get("dlq-topic", "telemetry.dlq"))
-                                .setValueSerializationSchema(new DlqSerializationSchema())
+                                .setValueSerializationSchema(new ByteArraySchema())
                                 .setHeaderProvider(failure -> new RecordHeaders()
                                         .add("payload_format", "protobuf-v1".getBytes(UTF_8)))
                                 .build())

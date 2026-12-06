@@ -9,7 +9,8 @@ java {
 }
 
 def flinkVersion = '2.0.0'
-def providedFlink = ['flink-streaming-java', 'flink-clients', 'flink-connector-base']
+def providedFlink = ['flink-streaming-java', 'flink-clients', 'flink-connector-base',
+                     'flink-table-api-java-bridge', 'flink-table-runtime']
 
 dependencies {
     // Supplied by the Flink cluster, but also needed by the local test harness.
@@ -29,6 +30,7 @@ dependencies {
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
     testImplementation 'org.assertj:assertj-core:3.26.3'
     testImplementation "org.apache.flink:flink-test-utils:${flinkVersion}"
+    testRuntimeOnly "org.apache.flink:flink-table-planner-loader:${flinkVersion}"
     testImplementation "org.apache.flink:flink-streaming-java:${flinkVersion}:tests"
     testImplementation "org.apache.flink:flink-runtime:${flinkVersion}:tests"
     testRuntimeOnly 'org.slf4j:slf4j-simple:2.0.13'
@@ -39,6 +41,8 @@ sourceSets.main.proto {
     srcDir rootProject.file('gateway/src/main/proto')
     include 'ingest.proto'
 }
+
+sourceSets.main.resources.srcDir 'sql'
 
 protobuf {
     protoc {

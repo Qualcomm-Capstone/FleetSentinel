@@ -240,6 +240,45 @@ services:
         metrics.reporter.prom.factory.class: org.apache.flink.metrics.prometheus.PrometheusReporterFactory
         metrics.reporter.prom.port: 9249
 
+  flink-sql-gateway:
+    profiles: [sql]
+    image: flink:2.0.0-java17
+    networks: [fleet]
+    depends_on:
+      jobmanager:
+        condition: service_healthy
+    command: /opt/flink/bin/sql-gateway.sh start-foreground
+    environment:
+      FLINK_PROPERTIES: |
+        jobmanager.rpc.address: jobmanager
+        rest.address: jobmanager
+        execution.target: remote
+        execution.checkpointing.interval: 10s
+        sql-gateway.endpoint.rest.address: 0.0.0.0
+        sql-gateway.endpoint.rest.port: 8083
+    volumes:
+      - ../flink-pipeline/build/libs/flink-pipeline-0.1.0.jar:/jars/fleetsentinel.jar:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8083/v1/info >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  flink-studio:
+    profiles: [sql]
+    image: codedstreams/strlabstudio:sha-82ac213
+    networks: [fleet]
+    depends_on:
+      flink-sql-gateway:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3030:80"
+    environment:
+      FLINK_GATEWAY_HOST: flink-sql-gateway
+      FLINK_GATEWAY_PORT: "8083"
+      JOBMANAGER_HOST: jobmanager
+      JOBMANAGER_PORT: "8081"
+
   # ---- 저장·질의 ----
   # ClickHouse LTS. Elasticsearch·Kibana를 대체한다 — 근거는 docs/sdd.md §4.1 A-8.
   # 요약: 지리 인덱스가 필요 없는 규모(수백 행)이고, 자체 대시보드가 Kibana를 대체한다.

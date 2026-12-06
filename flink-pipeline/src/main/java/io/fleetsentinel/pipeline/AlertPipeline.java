@@ -7,13 +7,14 @@ import io.fleetsentinel.pipeline.alert.OddBoundaryFunction;
 import io.fleetsentinel.pipeline.alert.VehicleMonitorFunction;
 import io.fleetsentinel.pipeline.model.Decoded;
 import java.nio.charset.StandardCharsets;
-import java.util.Map;
+import org.apache.flink.api.common.typeinfo.Types;
 import org.apache.flink.connector.base.DeliveryGuarantee;
 import org.apache.flink.connector.kafka.sink.KafkaRecordSerializationSchema;
 import org.apache.flink.connector.kafka.sink.KafkaSink;
 import org.apache.flink.streaming.api.datastream.DataStream;
-import org.apache.flink.streaming.api.datastream.SingleOutputStreamOperator;
+import org.apache.flink.streaming.api.datastream.DataStreamSink;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
+import org.apache.flink.streaming.api.functions.KeyedProcessFunction;
 import org.apache.flink.util.ParameterTool;
 
 /** Latency-sensitive alert job. It has no ClickHouse dependency or shared checkpoint. */
@@ -33,42 +34,28 @@ public final class AlertPipeline {
     }
 
     static void build(StreamExecutionEnvironment env, ParameterTool parameters) {
-        PipelineSupport.configureCheckpoints(env, parameters);
-        String bootstrap = parameters.get("bootstrap", "localhost:29092");
-        String alertTopic = parameters.get("alert-topic", "fleet.alerts");
-        String group = parameters.get("group", DEFAULT_GROUP);
-        Map<String, GeoBounds> oddBounds =
-                GeoBounds.parseAll(parameters.getRequired("odd-bounds"));
+        SqlPipeline.attach(env, parameters, "alerts", DEFAULT_GROUP);
+    }
 
-        SingleOutputStreamOperator<Decoded> validated = PipelineSupport.decoded(
-                env, parameters, group, "kafka-alert-input");
-
-        DataStream<Decoded> decoded = PipelineSupport.deduplicate(validated, parameters);
-
-        DataStream<AlertEvent> oddAlerts = decoded
-                .filter(Decoded::isEgoPose)
-                .name("odd-input")
-                .keyBy(Decoded::vehicleId)
-                .process(new OddBoundaryFunction(
-                        oddBounds, parameters.getLong("odd-sustained-ms", 30_000)))
-                .name("odd-boundary")
-                .uid("odd-boundary");
-
-        DataStream<AlertEvent> monitorAlerts = decoded
-                .filter(Decoded::isVehicleMonitor)
-                .name("monitor-input")
-                .keyBy(Decoded::vehicleId)
-                .process(new VehicleMonitorFunction(
-                        parameters.getLong("stop-after-ms", 30_000),
-                        parameters.getLong("monitor-stale-ms", 5_000)))
-                .name("vehicle-monitor")
-                .uid("vehicle-monitor-v1");
-
-        oddAlerts.union(monitorAlerts)
+    static DataStreamSink<AlertEvent> monitor(DataStream<Decoded> decoded, ParameterTool parameters) {
+        String role = parameters.getRequired("role");
+        KeyedProcessFunction<String, Decoded, AlertEvent> detector = switch (role) {
+            case "odd-boundary" -> new OddBoundaryFunction(
+                    GeoBounds.parseAll(parameters.getRequired("odd-bounds")),
+                    parameters.getLong("odd-sustained-ms"));
+            case "vehicle-monitor" -> new VehicleMonitorFunction(
+                    parameters.getLong("stop-after-ms"), parameters.getLong("monitor-stale-ms"));
+            default -> throw new IllegalArgumentException("Unknown alert detector " + role);
+        };
+        boolean odd = role.equals("odd-boundary");
+        return decoded.keyBy(Decoded::vehicleId, Types.STRING)
+                .process(detector)
+                .name(role)
+                .uid(odd ? "odd-boundary" : "vehicle-monitor-v1")
                 .sinkTo(KafkaSink.<AlertEvent>builder()
-                        .setBootstrapServers(bootstrap)
+                        .setBootstrapServers(parameters.getRequired("bootstrap"))
                         .setRecordSerializer(KafkaRecordSerializationSchema.<AlertEvent>builder()
-                                .setTopic(alertTopic)
+                                .setTopic(parameters.getRequired("alert-topic"))
                                 .setKeySerializationSchema(event ->
                                         event.vehicleId().getBytes(StandardCharsets.UTF_8))
                                 .setValueSerializationSchema(new AlertJsonSerializationSchema())
@@ -77,6 +64,6 @@ public final class AlertPipeline {
                         .setDeliveryGuarantee(DeliveryGuarantee.AT_LEAST_ONCE)
                         .build())
                 .name("alerts-kafka")
-                .uid("alerts-kafka");
+                .uid(odd ? "odd-alerts-kafka" : "alerts-kafka");
     }
 }

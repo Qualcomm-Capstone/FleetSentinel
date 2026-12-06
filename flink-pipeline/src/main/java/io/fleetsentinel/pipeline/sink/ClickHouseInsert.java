@@ -2,103 +2,95 @@ package io.fleetsentinel.pipeline.sink;
 
 import io.fleetsentinel.pipeline.model.Decoded;
 import io.fleetsentinel.pipeline.model.TelemetryData;
+import io.fleetsentinel.pipeline.model.TelemetryData.Perception;
+import io.fleetsentinel.pipeline.model.TelemetryData.Segment;
+import io.fleetsentinel.pipeline.model.TelemetryData.Signal;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
-/** All columns follow the physical schema order, including ingest_time.
- * JDBC 0.9 RowBinary sends the table name without a projected column list;
- * omitting a default column misaligns the binary row. Keep this mapping and
- * infra/clickhouse/001-schema.sql together and verify all three live inserts.
- * 테이블별 INSERT와 필드 바인딩. JDBC 위치 인덱스는 이 경계 안에서만 사용한다. */
+/** JDBC 0.9의 RowBinary 전송에는 컬럼명이 포함되지 않으므로 실제 테이블 순서로 정의한다. */
 enum ClickHouseInsert {
-    SIGNAL("""
-            INSERT INTO fleet.signals_raw
-              (vehicle_id, boot_id, seq, scene_id, channel, sensor_time,
-               log_time, ingest_time, values_num, values_vec, values_str, lat, lon)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""") {
-        @Override
-        void bindPayload(PreparedStatement statement, TelemetryData data) throws SQLException {
-            var row = (TelemetryData.Signal) data;
-            statement.setObject(4, row.sceneId());
-            statement.setObject(5, row.channel());
-            statement.setObject(6, timestamp(row.sensorTime()));
-            statement.setObject(7, timestamp(row.logTime()));
-            statement.setObject(8, timestamp(Instant.now()));
-            statement.setObject(9, row.numbers());
-            statement.setObject(10, row.vectors());
-            statement.setObject(11, row.strings());
-            statement.setObject(12, row.latitude());
-            statement.setObject(13, row.longitude());
-        }
-    },
+    SIGNAL("fleet.signals_raw", Signal.class, List.of(
+            column("scene_id", Signal::sceneId),
+            column("channel", Signal::channel),
+            column("sensor_time", row -> timestamp(row.sensorTime())),
+            column("log_time", row -> timestamp(row.logTime())),
+            column("ingest_time", row -> timestamp(Instant.now())),
+            column("values_num", Signal::numbers),
+            column("values_vec", Signal::vectors),
+            column("values_str", Signal::strings),
+            column("lat", Signal::latitude),
+            column("lon", Signal::longitude))),
 
-    PERCEPTION("""
-            INSERT INTO fleet.perception_raw
-              (vehicle_id, boot_id, seq, scene_id, sample_id, sensor_time,
-               ingest_time, track_id, category, attribute,
-               center_x, center_y, center_z, size_w, size_l, size_h,
-               rot_w, rot_x, rot_y, rot_z,
-               visibility, num_lidar_pts, num_radar_pts, lat, lon)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""") {
-        @Override
-        void bindPayload(PreparedStatement statement, TelemetryData data) throws SQLException {
-            var row = (TelemetryData.Perception) data;
-            statement.setObject(4, row.sceneId());
-            statement.setObject(5, row.sampleId());
-            statement.setObject(6, timestamp(row.sensorTime()));
-            statement.setObject(7, timestamp(Instant.now()));
-            statement.setObject(8, row.trackId());
-            statement.setObject(9, row.category());
-            statement.setObject(10, row.attribute());
-            statement.setObject(11, row.centerX());
-            statement.setObject(12, row.centerY());
-            statement.setObject(13, row.centerZ());
-            statement.setObject(14, row.sizeW());
-            statement.setObject(15, row.sizeL());
-            statement.setObject(16, row.sizeH());
-            statement.setObject(17, row.rotW());
-            statement.setObject(18, row.rotX());
-            statement.setObject(19, row.rotY());
-            statement.setObject(20, row.rotZ());
-            statement.setObject(21, row.visibility());
-            statement.setObject(22, row.numLidarPoints());
-            statement.setObject(23, row.numRadarPoints());
-            statement.setObject(24, row.latitude());
-            statement.setObject(25, row.longitude());
-        }
-    },
+    PERCEPTION("fleet.perception_raw", Perception.class, List.of(
+            column("scene_id", Perception::sceneId),
+            column("sample_id", Perception::sampleId),
+            column("sensor_time", row -> timestamp(row.sensorTime())),
+            column("ingest_time", row -> timestamp(Instant.now())),
+            column("track_id", Perception::trackId),
+            column("category", Perception::category),
+            column("attribute", Perception::attribute),
+            column("center_x", Perception::centerX),
+            column("center_y", Perception::centerY),
+            column("center_z", Perception::centerZ),
+            column("size_w", Perception::sizeW),
+            column("size_l", Perception::sizeL),
+            column("size_h", Perception::sizeH),
+            column("rot_w", Perception::rotW),
+            column("rot_x", Perception::rotX),
+            column("rot_y", Perception::rotY),
+            column("rot_z", Perception::rotZ),
+            column("visibility", Perception::visibility),
+            column("num_lidar_pts", Perception::numLidarPoints),
+            column("num_radar_pts", Perception::numRadarPoints),
+            column("lat", Perception::latitude),
+            column("lon", Perception::longitude))),
 
-    SEGMENT("""
-            INSERT INTO fleet.segments_raw
-              (vehicle_id, boot_id, seq, segment_id, scene_id, blob_uri,
-               t_start, t_end, ingest_time, sensor_channels, size_bytes, checksum,
-               sample_count, state, drop_reason, calibration)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""") {
-        @Override
-        void bindPayload(PreparedStatement statement, TelemetryData data) throws SQLException {
-            var row = (TelemetryData.Segment) data;
-            statement.setObject(4, row.segmentId());
-            statement.setObject(5, row.sceneId());
-            statement.setObject(6, row.blobUri());
-            statement.setObject(7, timestamp(row.start()));
-            statement.setObject(8, timestamp(row.end()));
-            statement.setObject(9, timestamp(Instant.now()));
-            statement.setObject(10, row.sensorChannels());
-            statement.setObject(11, row.sizeBytes());
-            statement.setObject(12, row.checksum());
-            statement.setObject(13, row.sampleCount());
-            statement.setObject(14, row.state());
-            statement.setObject(15, row.dropReason());
-            statement.setObject(16, row.calibration());
-        }
-    };
+    SEGMENT("fleet.segments_raw", Segment.class, List.of(
+            column("segment_id", Segment::segmentId),
+            column("scene_id", Segment::sceneId),
+            column("blob_uri", Segment::blobUri),
+            column("t_start", row -> timestamp(row.start())),
+            column("t_end", row -> timestamp(row.end())),
+            column("ingest_time", row -> timestamp(Instant.now())),
+            column("sensor_channels", Segment::sensorChannels),
+            column("size_bytes", Segment::sizeBytes),
+            column("checksum", Segment::checksum),
+            column("sample_count", Segment::sampleCount),
+            column("state", Segment::state),
+            column("drop_reason", Segment::dropReason),
+            column("calibration", Segment::calibration)));
 
+    private record Column<T>(String name, Function<T, ?> value) {}
+
+    private static <T> Column<T> column(String name, Function<T, ?> value) {
+        return new Column<>(name, value);
+    }
+
+    private final List<Column<Decoded>> columns;
     private final String sql;
 
-    ClickHouseInsert(String sql) { this.sql = sql; }
+    <T extends TelemetryData> ClickHouseInsert(String table, Class<T> type, List<Column<T>> payloadColumns) {
+        var ordered = new ArrayList<Column<Decoded>>();
+        ordered.add(column("vehicle_id", Decoded::vehicleId));
+        ordered.add(column("boot_id", Decoded::bootId));
+        ordered.add(column("seq", Decoded::seq));
+        for (var field : payloadColumns) {
+            ordered.add(column(field.name(), row -> field.value().apply(type.cast(row.data()))));
+        }
+        columns = List.copyOf(ordered);
+        String names = columns.stream().map(Column::name).collect(Collectors.joining(", "));
+        String parameters = String.join(", ", Collections.nCopies(columns.size(), "?"));
+        sql = "INSERT INTO " + table + " (" + names + ") VALUES (" + parameters + ")";
+    }
 
     static ClickHouseInsert forKind(Decoded.Kind kind) {
         return switch (kind) {
@@ -111,17 +103,13 @@ enum ClickHouseInsert {
     String sql() { return sql; }
 
     void bind(PreparedStatement statement, Decoded row) throws SQLException {
-        statement.setString(1, row.vehicleId());
-        statement.setString(2, row.bootId());
-        statement.setLong(3, row.seq());
-        bindPayload(statement, row.data());
+        for (int i = 0; i < columns.size(); i++) {
+            statement.setObject(i + 1, columns.get(i).value().apply(row));
+        }
     }
-
-    abstract void bindPayload(PreparedStatement statement, TelemetryData data) throws SQLException;
 
     private static OffsetDateTime timestamp(Instant time) {
         // JDBC 0.9 serializes Timestamp through the JVM's local timezone.
-        // All schema DateTime64 columns are UTC, so bind an explicit UTC value.
         return time == null ? null : time.atOffset(ZoneOffset.UTC);
     }
 }

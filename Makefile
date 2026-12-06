@@ -126,10 +126,10 @@ up: ## 스택 기동 (헬시까지 대기)
 	@$(COMPOSE) up -d --wait; rc=$$?; $(COMPOSE) ps; exit $$rc
 
 down: ## 스택 종료 (볼륨 유지)
-	$(COMPOSE) down
+	$(COMPOSE) --profile sql down
 
 clean: ## 스택 종료 + 볼륨/데이터 삭제
-	$(COMPOSE) down -v
+	$(COMPOSE) --profile sql down -v
 
 restart: down up ## 재기동
 
@@ -197,6 +197,20 @@ flink-test: ## Flink 잡 테스트 (Python 이식 대조 포함)
 flink-build: ## 잡 JAR 빌드
 	$(GRADLE) :flink-pipeline:shadowJar
 	@ls -la $(FLINK_JAR)
+
+.PHONY: flink-studio flink-studio-ddl
+flink-studio: flink-build ## 로컬 Flink SQL Gateway와 Str:::lab Studio 실행
+	$(COMPOSE) --profile sql up -d --wait kafka1 kafka2 kafka3 clickhouse taskmanager flink-studio
+	@echo 'http://localhost:3030  |  make flink-studio-ddl JOB=storage 또는 JOB=alerts'
+	@echo '최초 실행 시 make topics ch-schema로 토픽과 테이블을 준비하세요. 기존 잡과 동시에 실행하면 출력이 중복됩니다.'
+
+JOB ?= storage
+flink-studio-ddl: ## 새 Studio 세션에 붙여넣을 테이블 등록 SQL 출력
+	@$(COMPOSE) --profile sql exec -T flink-sql-gateway java \
+	  -cp '/opt/flink/lib/*:/jars/fleetsentinel.jar' io.fleetsentinel.pipeline.SqlPipeline \
+	  --job "$(JOB)" --bootstrap kafka1:9092 --clickhouse jdbc:ch://clickhouse:8123/fleet \
+	  --odd-bounds "$(ODD_BOUNDS)" --batch-size $(BATCH_SIZE) \
+	  --stop-after-ms $(STOP_AFTER_MS) --monitor-stale-ms $(MONITOR_STALE_MS)
 
 flink-submit: flink-build ## 알림·ClickHouse 적재를 독립 Flink 잡으로 제출
 	docker cp $(FLINK_JAR) fleet-jobmanager:/tmp/job.jar

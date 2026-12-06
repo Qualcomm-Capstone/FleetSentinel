@@ -6,7 +6,10 @@ import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ScheduledFuture;
 import org.apache.flink.api.common.functions.OpenContext;
+import org.apache.flink.api.common.operators.ProcessingTimeService;
+import org.apache.flink.streaming.api.operators.StreamingRuntimeContext;
 import org.apache.flink.streaming.api.checkpoint.CheckpointedFunction;
 import org.apache.flink.runtime.state.FunctionInitializationContext;
 import org.apache.flink.runtime.state.FunctionSnapshotContext;
@@ -27,24 +30,29 @@ import lombok.extern.slf4j.Slf4j;
  * 레코드를 처음 보는 것으로 통과시키기 때문이다. 두 장치가 서로 다른 구멍을 막는다.
  *
  * 배치로 넣는 이유는 ClickHouse 가 작은 INSERT 를 싫어해서다 — 파트가 폭증해 머지가
- * 못 따라간다. 배치가 차거나 체크포인트가 올 때만 flush 한다.
+ * 못 따라간다. 배치가 차거나 첫 행의 대기 시간이 500ms에 도달하면 쓴다.
+ * 체크포인트에서도 남은 행을 동기적으로 쓴다.
  */
 @Slf4j
 public class ClickHouseSink extends RichSinkFunction<Decoded> implements CheckpointedFunction {
 
     private static final long serialVersionUID = 1L;
+    private static final long MAX_BATCH_WAIT_MS = 500;
 
     private final String url;
     private final String user;
     private final String password;
     private final int batchSize;
 
-    private enum Flush { batch, checkpoint, close }
+    private enum Flush { batch, timer, checkpoint, close }
     private record Writes(org.apache.flink.metrics.Counter rows, org.apache.flink.metrics.Counter calls,
                           org.apache.flink.metrics.Counter nanos, org.apache.flink.metrics.Counter errors) {}
     private transient java.util.EnumMap<Flush, Writes> writes;
     private transient Connection conn;
     private transient List<Decoded> buffer;
+    private transient ProcessingTimeService clock;
+    private transient ScheduledFuture<?> flushTimer;
+    private transient long flushDeadline;
 
     public ClickHouseSink(String url, String user, String password, int batchSize) {
         this.url = url;
@@ -55,6 +63,7 @@ public class ClickHouseSink extends RichSinkFunction<Decoded> implements Checkpo
 
     @Override
     public void open(OpenContext ctx) throws Exception {
+        clock = ((StreamingRuntimeContext) getRuntimeContext()).getProcessingTimeService();
         buffer = new ArrayList<>(batchSize);
         writes = new java.util.EnumMap<>(Flush.class);
         for (Flush reason : Flush.values()) {
@@ -80,6 +89,14 @@ public class ClickHouseSink extends RichSinkFunction<Decoded> implements Checkpo
         buffer.add(value);
         if (buffer.size() >= batchSize) {
             flush(Flush.batch);
+        } else if (buffer.size() == 1) {
+            flushDeadline = clock.getCurrentProcessingTime() + MAX_BATCH_WAIT_MS;
+            flushTimer = clock.registerTimer(flushDeadline, timestamp -> {
+                // A cancelled timer may already be queued in the operator mailbox.
+                if (flushTimer != null && timestamp == flushDeadline) {
+                    flush(Flush.timer);
+                }
+            });
         }
     }
 
@@ -108,6 +125,10 @@ public class ClickHouseSink extends RichSinkFunction<Decoded> implements Checkpo
     }
 
     private void flush(Flush reason) throws SQLException {
+        if (flushTimer != null) {
+            flushTimer.cancel(false);
+            flushTimer = null;
+        }
         if (buffer.isEmpty()) {
             return;
         }
