@@ -41,6 +41,8 @@ nuScenes mini 10장면의 원본 크기를 전체 주행 구간 196.5초로 나�
 
 ## 3. 시스템 아키텍처
 
+[![FleetSentinel 시스템 아키텍처. 차량 데이터 수집, 스트림 처리, 원본 클립 저장과 실시간 관제 흐름](fleetsentinel-architecture.png)](fleetsentinel-architecture.png)
+
 ### 3.1 차량 데이터 수집
 
 ```mermaid

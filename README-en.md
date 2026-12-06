@@ -2,8 +2,7 @@
 
 [한국어](README.md) | [English](README-en.md)
 
-An autonomous-driving platform for ingesting vehicle signals and sensor files and viewing abnormal
-states in a fleet console.
+FleetSentinel lets operators monitor autonomous vehicles in real time and replay vehicle signals alongside sensor recordings from an incident.
 
 ![Java](https://img.shields.io/badge/Java_21-ED8B00?style=flat-square&logo=openjdk&logoColor=white)
 ![Python](https://img.shields.io/badge/Python_3.12-3776AB?style=flat-square&logo=python&logoColor=white)
@@ -14,130 +13,140 @@ states in a fleet console.
 ![React](https://img.shields.io/badge/React-61DAFB?style=flat-square&logo=react&logoColor=black)
 ![Docker](https://img.shields.io/badge/Docker-2496ED?style=flat-square&logo=docker&logoColor=white)
 
-Docs (Korean): [System Design](docs/sdd.md) · [Data Design](docs/data-design.md)
-
 ## Background
 
-This project started from the real-time speeding detection work in [AutoNotify](https://github.com/Qualcomm-Capstone),
-a Qualcomm-sponsored capstone. Feedback from the final presentation was that scaling a single-vehicle
-demo to a fleet requires separate designs for ingestion, storage, and operations.
+[AutoNotify](https://github.com/Qualcomm-Capstone), a Qualcomm-sponsored capstone project, detected speeding in a single vehicle. At the final presentation, reviewers asked how we would collect and store data across a fleet.
 
-## The Problem
+In [nuScenes mini](docs/data-design.md#4-채널별-발생량), raw camera, LiDAR, and radar files averaged 25.89 MiB per second of driving. To limit network traffic as the fleet grows, each vehicle sends selected signals, records raw data locally, and uploads only the intervals needed for investigation.
 
-Data from a single autonomous vehicle includes **signals** (CAN, IMU, steering), **object metadata**
-(3D boxes, tracks), and **raw sensors** (6 cameras, LiDAR, 5 radars).
+## Project Overview
 
-These data types have different transfer sizes and message rates, so they use separate paths.
+Operators track vehicles on a map. When a vehicle leaves its operational design domain (ODD) or makes an unplanned stop, the console displays an alert. The operator can open a live camera feed to check the situation.
 
-1. In nuScenes mini, raw sensor files total 25.89 MiB/s and vehicle signals produce about 1,308 records/s.
-2. Continuous raw uploads increase network and cloud costs; event- and request-based uploads limit the selected data.
+After an unexpected stop, for example, the operator can review speed and steering changes just before the alert and replay the camera frames and LiDAR point clouds from the same interval to see what was ahead. [See a replay](docs/data-design.md#1-재생-화면으로-보는-세-가지-데이터).
 
-The nuScenes mini sample comes from **two vehicles**, with continuous stretches of up to about
-20 seconds. In replay tests, **N vehicles means N concurrent streams**. FleetSentinel is designed
-for **50–100 concurrently connected vehicles**. Capacity at that scale remains unverified.
+## System Architecture
 
-Measured figures (rates, sizes, formats, and per-channel detail) are listed in [Data Design](docs/data-design.md).
+[![FleetSentinel vehicle ingestion over MQTT, Kafka and Flink storage and alerting, MCAP uploads, and live WebRTC video](docs/fleetsentinel-architecture.png)](docs/fleetsentinel-architecture.png)
 
-## Architecture
+### Tech Stack
 
-The current path is selective collection → SQLite outbox → MQTT → bridge → Kafka.
-MQTT also carries collection policies, clip requests and command results. Existing gRPC Ingest remains available.
-Raw clips use mTLS MQTT control and presigned HTTPS multipart upload.
-See [System Design](docs/sdd.md) for the current architecture. Cloud HA and fleet-scale capacity are not yet validated.
-
-Signals and object metadata go through Kafka and Flink. Raw sensor files go to object storage, with
-references recorded in Kafka. ClickHouse's clip catalog connects the two paths.
-
-The upload server persists jobs and a reference outbox in shared PostgreSQL. It returns `COMPLETED` after
-object size/SHA-256 verification and a durable record of the reference's Kafka ACK. The vehicle saves that
-receipt before releasing the file's retention pin. Vehicle anomaly inputs and an operator CLI select clips;
-hardware drivers and automatic clip requests from Flink alerts remain outside this implementation.
+| Layer | Technologies |
+|---|---|
+| Vehicle and messaging | Python 3.12, SQLite, MQTT 5, Protobuf |
+| Stream processing | Apache Kafka, Apache Flink |
+| Storage | ClickHouse, PostgreSQL, MinIO |
+| API and console | Java 21, Spring Boot 4, TypeScript, React, MapLibre GL |
+| Live video and replay | WebRTC, MediaMTX, MCAP, Rerun |
+| Local infrastructure and deployment | Docker Compose, Kubernetes |
 
 ## Key Design Decisions
 
-| Problem | Solution |
+- **Recovery after disconnects**<br>
+  The vehicle keeps outgoing batches in a SQLite outbox. The MQTT bridge acknowledges a batch only after Kafka stores its records. When the vehicle reconnects, it resends unacknowledged batches.
+- **Independent storage and alerting**<br>
+  Two Flink jobs consume `telemetry.records` independently. If ClickHouse writes slow down, the alert job can still evaluate vehicle state. The Spring API streams events from `fleet.alerts` to the console over SSE.
+- **Selective uploads**<br>
+  A vehicle-side trigger preserves MCAP files that overlap the interval from 10 seconds before the event to 20 seconds after it. Operators can also request a specific interval. The vehicle uploads files directly to MinIO. The clip gateway verifies them and publishes their references to Kafka.
+
+[System design](docs/sdd.md) · [Data design](docs/data-design.md) · [Protobuf definitions](gateway/src/main/proto/ingest.proto)
+
+## Project Structure
+
+| Module | Responsibility |
 |---|---|
-| Raw sensor data at 25.89 MiB/s | **Claim-Check** — references on the bus, payloads in storage |
-| Continuous raw-upload cost | **Event/request-based clips** — 10 seconds before and 20 seconds after an event |
-| Interrupted raw uploads | **MQTT upload jobs + shared PostgreSQL outbox** — release local pins after object verification and reference Kafka ACK |
-| Recovery after an interrupted upload | **MQTT + SQLite outbox + application ACK**, with legacy gRPC WAL/CACK retained |
-| Sensor rates span hundreds-fold | **Three timestamps** + keyframe synchronization anchor |
-| Coordinates are not lat/lon | **Official-origin ENU→WGS84 conversion** |
-| Raw logs must replay standalone | **MCAP with embedded calibration** |
-| Duplicate delivery and gap detection | **Kafka storage acknowledgement + stable record identity and deduplication** ([design](docs/sdd.md)) |
-| ODD exits must be visible immediately | **Flink keyed state/timer → Kafka alert → API SSE** |
-| Operators need the source around an alert | **Clip catalog `blob_uri` → object-storage replay** |
+| [exploration](exploration/) | Webots simulation, nuScenes replay, vehicle agent, MQTT bridge, and fleet commands |
+| [gateway](gateway/) | Clip uploads, PostgreSQL job tracking, and legacy gRPC ingestion |
+| [flink-pipeline](flink-pipeline/) | Validation, deduplication, coordinate transforms, ClickHouse writes, and alert detection |
+| [api](api/) | Vehicle status, trip statistics, clip queries, and real-time alerts |
+| [frontend](frontend/) | Maps, signal charts, live video, and sensor replay |
+| [infra](infra/) · [k8s](k8s/) | Docker Compose and Kubernetes configuration |
 
-## Stack
+## Running Locally
 
-| Layer | Technology | Role |
-|---|---|---|
-| Vehicle communication | MQTT 5 · SQLite | Selective reporting, commands and durable unacknowledged uploads |
-| Ingest and buffering | Apache Kafka | Buffers vehicle records, fans them out to processing and storage, and supports replay |
-| Stream processing | Apache Flink | Maintains per-vehicle state for deduplication, validation, coordinate conversion, and ODD detection |
-| Raw storage | Object storage + MCAP | Stores large sensor clips as files for later replay |
-| Raw upload control | MQTT · PostgreSQL · JPA · Flyway | MQTT mTLS and topic ACLs; durable jobs, reference outbox and completion receipts |
-| Time-series storage | ClickHouse | Stores and queries signals, object metadata, and the clip catalog |
-| API | Spring Boot | Exposes ClickHouse queries and Kafka alerts through REST and SSE |
-| Console | React · MapLibre GL · uPlot · Rerun | Shows vehicle positions, signals, alerts, and sensor clips |
+### Record a Webots drive
 
-Signals and object metadata go through Kafka, Flink, and ClickHouse. Raw sensor files go to object
-storage. The two paths are connected by the clip ID and `blob_uri`.
+Install Python 3.12 and Webots R2025a on macOS. From the repository root, run the following commands to simulate driving, braking, and resuming without downloading a dataset.
 
-## Known Limitations
-
-Current scope and limitations are listed in [SDD validation scope](docs/sdd.md#5-검증-범위).
-
-- **Not live monitoring.** nuScenes replay reproduces bandwidth, cadence, and format, but there is no real-vehicle integration.
-- **Recovery is locally tested.** Legacy gRPC WAL and MQTT SQLite outbox have separate contracts. Real-device power loss, disk failures and inputs not yet durably accepted need additional validation.
-- **The console uses a mock stream by default.** `make dashboard` connects it to the real API, but Kafka→Flink→API latency and recovery have not been measured end to end.
-- **The source is 2 vehicles with a 20-second continuity ceiling.** "N vehicles" means N concurrent streams, not N distinct real vehicles.
-- **Cloud HA is unverified.** Kafka broker-level failover was tested on one host; MQTT uses a single local broker. Host/zone failures and mass reconnection remain open.
-- **Raw retention is capacity-limited.** Selected files are retained until upload completion is confirmed. A full spool blocks new raw input. The general MQTT collector defaults to a 1-hour retention limit and a 128 GiB spool. The nuScenes replay and Webots demo default to 2 GiB.
-- **3D boxes come from nuScenes annotations.** They are not produced by the vehicle and are used only to show surrounding objects in the dashboard.
-- **Radar payloads unparsed** — `.pcd` files are stored in MCAP but not decoded or visualized.
-
-## Layout
-
-```
-FleetSentinel/
-├── frontend/         # (React) ops console — map, time series, clip search, sensor replay
-├── exploration/      # (Python) MQTT, raw recording/retention, MQTT upload control and data tools
-├── gateway/          # (Java) MQTT raw upload control, PostgreSQL outbox and legacy gRPC Ingest
-├── flink-pipeline/   # (Java) dedup, validation, coordinate derivation, ODD detection
-├── infra/            # docker-compose (Kafka ×3, Flink, ClickHouse, PostgreSQL, MinIO)
-├── scripts/          # infra smoke tests · Kafka HA demo
-└── docs/             # design documents
+```sh
+bash exploration/setup-venv.sh
+make simulator-demo
+make simulator-viewer
 ```
 
-## Validation
+The demo records six cameras, one LiDAR, and five radars to MCAP. The viewer command converts the recording for browser replay. [Sensor configuration and nuScenes replay](exploration/README.md)
 
-With JDK 21, JDK 17 and Docker available, run `./gradlew clean build` at the repository root to test and
-package all three Java modules, including gateway and ClickHouse integration tests. Gradle is pinned by the Wrapper.
-API/gateway use Java 21; Flink uses Java 17. JARs are generated under each module's `build/libs/`.
+<details>
+<summary>Watch live video and save a clip</summary>
 
-`./gradlew :api:integrationTest` provisions a disposable ClickHouse using Testcontainers and applies the schema.
-To use an external disposable database, initialize it with `infra/clickhouse/001-schema.sql` and pass
-`-PclickhouseTestUrl=jdbc:ch://localhost:8123/fleet`. Never point these tests at a shared or production database.
-For fast unit tests, run `./gradlew :api:test :gateway:test :flink-pipeline:test`.
+In addition to the Python environment above, install JDK 21, Node.js 22.12 or later in the 22.x series, Docker, and Go. The demo uses the gateway JAR, a local MinIO image, and the Docker network named `fleet`.
 
-The gateway defaults to the AWS credential chain, including IAM roles. Select local MinIO with
-`--spring.profiles.active=local` (already used by `make gateway`). Explicit static keys require
-`fleetsentinel.object-store.credentials-mode=static`.
+```sh
+exploration/.venv/bin/pip install -r exploration/requirements-live.txt
+npm ci --prefix frontend
+./gradlew :gateway:bootJar
+bash scripts/build-validation-minio.sh
+docker network inspect fleet >/dev/null 2>&1 || docker network create fleet
+make simulator-live
+```
 
-MQTT clip control requires shared PostgreSQL and MQTT mTLS; management uses port 8082.
-Flyway applies the database schema. Object transfers also use HTTPS, with the vehicle certificate presented only
-to the MQTT broker. The clip REST endpoints have been removed. Raw files rotate at 10 seconds or 256 MiB. A single upload worker sends selected
-files in 16-MiB parts at up to 4 MiB/s. Retire legacy SegmentUpload after draining pending uploads and references;
-keep gRPC Ingest. See [System Design](docs/sdd.md) for the upload flow and validation scope.
+Open the URL printed after `DEMO_READY`. Select **Webots 주행 시작** to start driving, then **라이브 시작** to watch. After at least five seconds, set the duration to five seconds and select **영상 구간 저장**. Download any files you want to keep before stopping the demo, which removes its temporary storage.
 
-Use `make mqtt-test` for collection policy, durability, ACK and command tests,
-`make mqtt-integration-test` for real MQTT/Kafka/ClickHouse integration,
-and `make flink-test` for Flink regressions.
+</details>
 
-Python dependencies and installation constraints are listed in [exploration](exploration/README.md).
-See [SDD validation scope](docs/sdd.md#5-검증-범위) for validation scope and limitations.
+<details>
+<summary>Local infrastructure and application commands</summary>
+
+| Command | Purpose |
+|---|---|
+| `make up` | Start the local Docker Compose stack |
+| `make ch-schema` / `make flink-submit` | Apply the ClickHouse schema, then submit the storage and alert jobs |
+| `make certs` / `make gateway` | Generate development certificates and start the local gateway |
+| `make api` / `make dashboard` | Start the Spring API and the API-backed console in separate terminals |
+| `make down` | Stop the local stack and keep data volumes |
+
+To receive vehicle data, also run the vehicle agent and MQTT bridge. [All commands](Makefile) · [Kubernetes deployment and vehicle connections](k8s/README.md)
+
+</details>
+
+<details>
+<summary>Environment and cloud deployment</summary>
+
+Host applications use Node.js 22 for local configuration. See the [example settings](.env.example). Shell variables take precedence over the root `.env` file. Select an alternative file with `make api FLEET_ENV_FILE=/path/to/file`.
+
+Use `KAFKA_BOOTSTRAP` and `CLICKHOUSE_URL` for the API and gateway. Flink jobs in Compose use `FLINK_KAFKA_BOOTSTRAP` and `FLINK_CLICKHOUSE_URL` with Compose service addresses. Recreate affected containers and resubmit the jobs after changing these values.
+
+The cloud gateway uses `SPRING_PROFILES_ACTIVE=cloud`, `CLIP_DB_URL`, `CLIP_MQTT_URI`, `OBJECT_STORE_BUCKET`, and `OBJECT_STORE_REGION`. S3 uses the default AWS credential chain. Set `OBJECT_STORE_PRESIGN_ENDPOINT` for a separate vehicle-facing HTTPS address. For local MinIO, `make gateway` selects the local profile.
+
+Route `/api/live` and `/api/fleet` to the control service and other `/api` requests to the Spring API. The Vite development proxy uses `VITE_LIVE_API` and `VITE_API` respectively.
+
+In GitHub **Settings → Environments → cloud**, store service addresses, bucket settings, and `ODD_BOUNDS` as variables and database credentials as secrets. [Runtime configuration](.github/workflows/configuration.yml) checks Compose defaults or cloud settings. Supply the same values to the deployment environment.
+
+</details>
+
+## Validation Scope
+
+Local tests use Webots and nuScenes recordings. The mini dataset contains drives from two vehicles. Vehicle counts in replay tests represent concurrent streams. **50–100 simultaneous vehicle connections is a design target.** Throughput on mobile networks, field alert latency, and cloud high availability remain unverified.
+
+[Validation scope](docs/sdd.md#5-검증-범위) · [Data checks](docs/data-design.md#10-검증)
+
+<details>
+<summary>Test commands and prerequisites</summary>
+
+The API and gateway use JDK 21, and Flink uses JDK 17. Integration tests require Docker. Vehicle tests use the Python environment above.
+
+```sh
+./gradlew clean build
+make mqtt-test
+make mqtt-integration-test
+make flink-test
+make simulator-test
+```
+
+The simulator tests require Webots. For just the Java unit tests, run `./gradlew :api:test :gateway:test :flink-pipeline:test`. The API integration suite (`./gradlew :api:integrationTest`) starts a disposable ClickHouse instance with Testcontainers. To supply your own disposable database, apply [the schema](infra/clickhouse/001-schema.sql) and pass `-PclickhouseTestUrl=jdbc:ch://localhost:8123/fleet`. Never use a shared or production database for these tests.
+
+</details>
 
 ## License
 
-[MIT License](LICENSE). nuScenes data is subject to Motional's non-commercial terms and is not included in this repository.
+[MIT License](LICENSE). The nuScenes dataset is subject to Motional's non-commercial terms and is excluded from this repository.
