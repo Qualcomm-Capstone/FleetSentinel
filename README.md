@@ -77,10 +77,10 @@ make simulator-live NODE=/설치된/Node22/bin/node  # Webots → WebRTC·MediaM
 | 원시 센서 발생량 25.89 MiB/s | **Claim-Check** — 참조만 버스로, 원본은 스토리지로 |
 | 원본 연속 업로드의 비용 | **사건·요청 구간 선택** — 기본 사건 전 10초·후 20초 |
 | 원본 업로드 중 장애 | **MQTT 업로드 작업 + 공유 PostgreSQL outbox** — 객체 검증·참조 Kafka ACK 후 차량 pin 해제 |
-| 평시 전량 전송의 처리·저장 비용 | **상황·센서별 선택적 전송 + 크기 제한 배칭** ([수집·전송 설계](docs/sdd.md#s-3-선택적-전송과-영속-outbox-기반-배칭)) |
+| 평시 전량 전송의 처리·저장 비용 | **상황·센서별 선택적 전송 + 크기 제한 배칭** ([수집·전송 설계](docs/sdd.md#411-채널별-선택과-배치-전송)) |
 | 메시지 전송 중단 후 복구 | **MQTT + SQLite outbox + application ACK**, 기존 gRPC WAL/CACK 유지 |
 | 센서 주기가 채널마다 수백 배 다름 | **타임스탬프 3종** + 키프레임 동기화 앵커 |
-| 좌표가 위경도가 아님 | **공식 원점 기반 ENU→WGS84** (§S-5) |
+| 좌표가 위경도가 아님 | **공식 원점 기반 ENU→WGS84** ([좌표 계약](docs/data-design.md#7-좌표-계약)) |
 | 원본이 그 자체로 재생돼야 함 | **MCAP + 캘리브레이션 내장** |
 | 중복 전송과 누락 확인 | **Kafka 저장 확인 + 레코드 식별·dedup·대사** — MQTT 배치 ACK와 기존 gRPC CACK 구분 ([SDD](docs/sdd.md)) |
 | ODD 이탈을 바로 확인 | **Flink keyed state/timer → Kafka alert → API SSE** |
@@ -104,7 +104,7 @@ make simulator-live NODE=/설치된/Node22/bin/node  # Webots → WebRTC·MediaM
 
 ## 알려진 한계
 
-현재 범위와 한계는 [SDD §4.2](docs/sdd.md#42-한계와-운영-전-검증-항목)에 정리했습니다.
+현재 범위와 한계는 [SDD 검증 범위](docs/sdd.md#5-검증-범위)에 정리했습니다.
 
 - **실차량 연동은 없습니다.** 라이브 데모는 Webots가 생성한 카메라를 사용하며, nuScenes 기록 재생은 별도 회귀 경로입니다. 모든 센서를 켠 실행이 벽시계 실시간 속도를 만족하는지는 측정값으로 판단합니다.
 - **차량 측 보존·복구는 로컬에서 검증했습니다.** 기존 gRPC WAL과 새 MQTT SQLite outbox는 서로 다른 계약입니다. 실제 기기의 전원 손실·디스크 고장·용량 포화 후 미수용 데이터까지 보장하지 않습니다.
@@ -132,7 +132,7 @@ FleetSentinel/
 
 | 문서 | 무엇이 있는가 |
 |---|---|
-| [`docs/sdd.md`](docs/sdd.md) | 현재 시스템 설계 — 선택적 수집·명령·저장 확인, 대안과 운영 전 검증 범위 |
+| [`docs/sdd.md`](docs/sdd.md) | 입력 데이터, 요구사항, 수집·Flink 처리·관제 아키텍처와 핵심 설계 결정 |
 | [`docs/data-design.md`](docs/data-design.md) | 실측 수치·필드 계약·시간/좌표 계약 |
 | [`k8s/README.md`](k8s/README.md) | 로컬 Kubernetes 배포와 인증서·접속 설정 |
 

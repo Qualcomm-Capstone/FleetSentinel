@@ -86,7 +86,7 @@ storage. The two paths are connected by the clip ID and `blob_uri`.
 
 ## Known Limitations
 
-Current scope and limitations are listed in [SDD §4.2](docs/sdd.md#42-한계와-운영-전-검증-항목).
+Current scope and limitations are listed in [SDD validation scope](docs/sdd.md#5-검증-범위).
 
 - **Not live monitoring.** nuScenes replay reproduces bandwidth, cadence, and format, but there is no real-vehicle integration.
 - **Recovery is locally tested.** Legacy gRPC WAL and MQTT SQLite outbox have separate contracts. Real-device power loss, disk failures and inputs not yet durably accepted need additional validation.
@@ -129,14 +129,14 @@ MQTT clip control requires shared PostgreSQL and MQTT mTLS; management uses port
 Flyway applies the database schema. Object transfers also use HTTPS, with the vehicle certificate presented only
 to the MQTT broker. The clip REST endpoints have been removed. Raw files rotate at 10 seconds or 256 MiB. A single upload worker sends selected
 files in 16-MiB parts at up to 4 MiB/s. Retire legacy SegmentUpload after draining pending uploads and references;
-keep gRPC Ingest. See [System Design](docs/sdd.md) for rollout, rollback and multipart cleanup requirements.
+keep gRPC Ingest. See [System Design](docs/sdd.md) for the upload flow and validation scope.
 
 Use `make mqtt-test` for collection policy, durability, ACK and command tests,
 `make mqtt-integration-test` for real MQTT/Kafka/ClickHouse integration,
 and `make flink-test` for Flink regressions.
 
 Python dependencies and installation constraints are listed in [exploration](exploration/README.md).
-See [SDD §6](docs/sdd.md#6-관측과-검증) for validation scope and limitations.
+See [SDD validation scope](docs/sdd.md#5-검증-범위) for validation scope and limitations.
 
 ## License
 

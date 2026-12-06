@@ -42,4 +42,4 @@ make simulator-demo
 
 ## 테스트
 
-저장소 루트에서 `make mqtt-test`로 차량 수집·전송을, `make webots-test`로 시뮬레이터의 센서 인코딩과 좌표 변환을 검증한다. Docker에서 브로커와 Kafka까지 연결하는 테스트는 `make mqtt-integration-test`다. [전체 실행 명령](../Makefile) · [MQTT 전송 설계](../docs/sdd.md#s-7-저장-확인-기반-재전송과-중복-처리)
+저장소 루트에서 `make mqtt-test`로 차량 수집·전송을, `make webots-test`로 시뮬레이터의 센서 인코딩과 좌표 변환을 검증한다. Docker에서 브로커와 Kafka까지 연결하는 테스트는 `make mqtt-integration-test`다. [전체 실행 명령](../Makefile) · [MQTT 전송 설계](../docs/sdd.md#413-전송-유실과-중복-처리)
