@@ -96,3 +96,17 @@ def test_simulator_preview_uses_arrival_freshness_without_rewriting_archive_time
     wall = LiveEdge(None, "http://localhost:8889")
     wall.offer("CAM_FRONT", 1234, b"old")
     assert wall.frame_is_stale("CAM_FRONT", 1234)
+
+
+def test_relay_reclaims_retired_peer_rate_without_exceeding_budget():
+    from types import SimpleNamespace
+    from fleetsentinel_ingest.live_media import LiveEdge
+
+    live = LiveEdge(None, "http://localhost")
+    live.uplink_bps = 450_000
+    peer, relay = ("CAM_FRONT", "peer"), ("CAM_FRONT", None)
+    live.publishers = {key: SimpleNamespace(target_bitrate=180_000) for key in (peer, relay)}
+    live.rate_proposals = {key: 180_000 for key in (peer, relay)}
+    live._retire_publisher(peer)
+    assert live.rate_proposals == {relay: 360_000}
+    assert live.publishers[relay].target_bitrate == 360_000

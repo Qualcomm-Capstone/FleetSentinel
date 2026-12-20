@@ -1,6 +1,6 @@
 import pytest
 
-from fleetsentinel_ingest.live_sessions import LiveSessions, SessionError, validate_live_command
+from fleetsentinel_ingest.live_sessions import LiveSessions, SessionError, peer_tag, validate_live_command
 
 
 @pytest.fixture
@@ -169,3 +169,40 @@ def test_turn_credentials_expire_and_do_not_expose_shared_secret():
     assert 890 <= int(turn["username"].split(":")[0]) - int(time.time()) <= 900
     assert base64.b64decode(turn["credential"]) == hmac.digest(b"shared-key", turn["username"].encode(), "sha1")
     assert "shared-key" not in str(turn)
+
+
+def test_dynamic_handover_requires_two_current_peers_on_one_camera(tmp_path):
+    service = LiveSessions(tmp_path / "live.sqlite", direct=True)
+    try:
+        def join(camera):
+            v = service.start("car", camera)
+            return v, peer_tag(service.negotiate(v["id"], v["stream"]))
+
+        front, a = join("CAM_FRONT")
+        back, b = join("CAM_BACK")
+        assert not service.relieve_congestion("car", [a, b])
+        other, c = join("CAM_FRONT")
+        assert not service.relieve_congestion("car", [a, a])
+        replacement = peer_tag(service.negotiate(other["id"], other["stream"]))
+        assert not service.relieve_congestion("car", [a, c])
+        assert service.relieve_congestion("car", [a, replacement])
+        assert not service.relieve_congestion("car", [a, replacement])
+        assert service.get(front["id"])["route"] == "mediamtx"
+        assert service.get(back["id"])["route"] == "peer"
+        target = next(t for t in service.command("car")["channels"] if t["camera"] == "CAM_FRONT")
+        assert target["media"] and len(target["peers"]) == 2
+    finally:
+        service.close()
+
+
+def test_congestion_handover_reserves_an_extra_encoder(tmp_path):
+    service = LiveSessions(tmp_path / "live.sqlite", direct=True, uplink_bps=200_000, stream_bps=100_000)
+    try:
+        tags = []
+        for _ in range(2):
+            v = service.start("car")
+            tags.append(peer_tag(service.negotiate(v["id"], v["stream"])))
+        assert not service.relieve_congestion("car", tags)
+        assert service.get(v["id"])["route"] == "peer"
+    finally:
+        service.close()

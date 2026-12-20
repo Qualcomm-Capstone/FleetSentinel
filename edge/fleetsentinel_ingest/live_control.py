@@ -34,6 +34,7 @@ class LiveControl:
         self.signals = LiveSignals()
         self.signal_listeners = {}
         self.sent_active = {}
+        self.latest_sync = {}
         for vehicle, desired in self.commands.db.execute("SELECT vehicle,desired FROM commands WHERE json_extract(desired,'$.type')='live_sync' ORDER BY json_extract(desired,'$.version')"):
             self.sent_active[vehicle] = bool(json.loads(desired)["channels"])
         self.task = None
@@ -41,6 +42,7 @@ class LiveControl:
     def sync(self, vehicle):
         command = self.sessions.command(vehicle)
         self.commands.submit(command, self.sessions.clock())
+        self.latest_sync[vehicle] = (command["command_id"], self.sessions.clock())
         self.sent_active[vehicle] = bool(command["channels"])
         self.dispatch()
 
@@ -71,8 +73,13 @@ class LiveControl:
         result = json.loads(payload)
         if not self.commands.report(topic, result):
             return
-        if "live" in result:
-            self.reports[result["vehicle_id"]] = result
+        if isinstance(result.get("live"), dict) and result["status"] == "applied":
+            vehicle, live = result["vehicle_id"], result["live"]
+            latest, sent = self.latest_sync.get(vehicle, (None, 0))
+            if latest == result["command_id"] and 0 <= self.sessions.clock() - sent <= 5000:
+                self.reports[vehicle] = result
+                if not live.get("source_ended") and self.sessions.relieve_congestion(vehicle, live.get("congested_peers")):
+                    self.sync(vehicle)
         exported = result.get("export")
         if result.get("status") == "applied" and isinstance(exported, dict) and exported.get("state") == "COMPLETED":
             command = json.loads(self.commands.db.execute("SELECT desired FROM commands WHERE id=?",

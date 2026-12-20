@@ -6,6 +6,7 @@ before minting capabilities; the development server is loopback-only.
 """
 from __future__ import annotations
 
+import hashlib
 import hmac
 import secrets
 import sqlite3
@@ -23,6 +24,11 @@ CONNECT_MS = 30_000
 
 class SessionError(ValueError):
     pass
+
+
+def peer_tag(peer):
+    # Never expose the signaling exchange capability in a health report.
+    return hashlib.sha256(peer.encode()).hexdigest()[:24]
 
 
 class LiveSessions:
@@ -92,10 +98,7 @@ class LiveSessions:
             return
         # Reserve the target rate for each pending viewer too. Count existing
         # direct peers during handover until their own WHEP frame arrives.
-        groups = self.db.execute("""SELECT c.camera,c.relay,COUNT(*) AS viewers,COUNT(v.peer) AS peers
-            FROM live_channels c JOIN live_viewers v USING(vehicle,camera)
-            WHERE c.vehicle=? AND v.ended IS NULL GROUP BY c.camera""", (vehicle,)).fetchall()
-        outputs = sum(1 + g["peers"] if g["relay"] else g["viewers"] for g in groups)
+        groups, outputs = self._load(vehicle)
         target = next(g for g in groups if g["camera"] == camera)
         if not target["relay"] and target["viewers"] > 1 and outputs * self.stream_bps > self.uplink_bps:
             self.db.execute("UPDATE live_channels SET relay=1 WHERE vehicle=? AND camera=?", (vehicle, camera))
@@ -103,6 +106,36 @@ class LiveSessions:
         # rates during overlap. Reject atomically if even minimum rates do not fit.
         if outputs * 100_000 > self.uplink_bps:
             raise SessionError("insufficient uplink for a new stream")
+
+    def _load(self, vehicle):
+        groups = self.db.execute("""SELECT c.camera,c.relay,COUNT(*) AS viewers,COUNT(v.peer) AS peers
+            FROM live_channels c JOIN live_viewers v USING(vehicle,camera)
+            WHERE c.vehicle=? AND v.ended IS NULL GROUP BY c.camera""", (vehicle,)).fetchall()
+        outputs = sum(1 + g["peers"] if g["relay"] else g["viewers"] for g in groups)
+        return groups, outputs
+
+    def relieve_congestion(self, vehicle, tags):
+        if not self.direct or not isinstance(tags, list):
+            return False
+        affected = {tag for tag in tags if isinstance(tag, str)}
+        if len(affected) < 2:
+            return False
+        self.expire()
+        groups, outputs = self._load(vehicle)
+        # Unlike admission, every existing peer stays up alongside the new WHIP sender.
+        if (outputs + 1) * 100_000 > self.uplink_bps:
+            return False
+        for group in sorted(groups, key=lambda g: -g["peers"]):
+            if group["relay"] or group["peers"] < 2:
+                continue
+            peers = self.db.execute("""SELECT peer FROM live_viewers WHERE vehicle=? AND camera=?
+                AND ended IS NULL AND peer IS NOT NULL""", (vehicle, group["camera"]))
+            if sum(peer_tag(row[0]) in affected for row in peers) >= 2:
+                with self.db:
+                    self.db.execute("UPDATE live_channels SET relay=1 WHERE vehicle=? AND camera=?",
+                                    (vehicle, group["camera"]))
+                return True
+        return False
 
     def negotiate(self, sid, stream):
         view = self.get(sid)

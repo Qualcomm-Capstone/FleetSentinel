@@ -182,3 +182,37 @@ def test_view_signal_fanout_is_scoped_and_slow_readers_recover_from_snapshot(con
     service.sessions.stop(viewer["id"])
     with pytest.raises(web.HTTPGone):
         asyncio.run(service.stream_signals(Request(viewer["id"], {})))
+
+
+def test_only_fresh_live_sync_can_trigger_media_handover(control):
+    from fleetsentinel_ingest.live_sessions import peer_tag
+
+    service, now = control
+    service.sessions.direct = True
+    tags = []
+    for _ in range(2):
+        v = service.sessions.start("v1")
+        tags.append(peer_tag(service.sessions.negotiate(v["id"], v["stream"])))
+
+    def reply(command):
+        service.receive("fleet/v1/v1/reported", json.dumps(dict(
+            vehicle_id="v1", command_id=command["command_id"], status="applied",
+            live={"congested_peers": tags})))
+
+    service.sync("v1")
+    old = service.connection.sent[-1][1]
+    service.sync("v1")
+    late = max((command for _, command in service.connection.sent), key=lambda c: c["version"])
+    reply(old)
+    now[0] += 5001
+    reply(late)
+    assert service.sessions.get(v["id"])["route"] == "peer"
+    service.sync("v1")
+    current = service.connection.sent[-1][1]
+    reply(current)
+    assert service.sessions.get(v["id"])["route"] == "mediamtx"
+    command = service.connection.sent[-1][1]
+    assert command["channels"][0]["media"]
+    assert len(command["channels"][0]["peers"]) == 2
+    reply(current)
+    assert service.connection.sent[-1][1] == command

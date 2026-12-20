@@ -37,3 +37,29 @@ def test_unique_nacks_reduce_rate_before_delayed_receiver_loss_report():
     assert target == 500_000
     # A stale loss-free report cannot undo the immediate congestion signal.
     assert rate.update(3, target, 2_000_000, report=1, loss=0) == target
+
+
+def test_shared_encoder_cut_does_not_count_as_a_second_congested_peer():
+    from fleetsentinel_ingest.live_rate import PeerPressure
+
+    def measure(losses, *, missing=(), restored=False):
+        history, rate = PeerPressure(), UplinkRate(0)
+        target = 1_000_000
+        for t in range(1, 13):
+            feedback = {} if t in missing else {"report": t, "loss": .18 if t in losses else 0, "rtt": .01}
+            target = rate.update(t, target, 2_000_000, **feedback)
+            if restored and t == 9:
+                target = 1_600_000
+            history.observe(t, rate, target, 2_000_000)
+            if t <= 10:
+                assert not history.sustained(t)
+        return history
+
+    # Low initial quality and the other peer's encoder cap are not loss signals.
+    assert not measure([]).sustained(12)
+    assert not measure([1]).sustained(12)
+    assert not measure([1, 2], restored=True).sustained(12)
+    assert not measure([1, 2], missing=(6, 7, 8, 9)).sustained(12)
+    constrained = measure([1, 2])
+    assert constrained.sustained(12)
+    assert not constrained.sustained(15)

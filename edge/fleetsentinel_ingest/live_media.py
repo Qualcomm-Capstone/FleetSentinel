@@ -17,6 +17,8 @@ import threading
 import time
 from urllib.parse import urljoin, urlsplit
 
+from .live_rate import PeerPressure, UplinkRate
+from .live_sessions import peer_tag
 from .live_signaling import fetch_offer, signaling_origin
 
 LOG = logging.getLogger(__name__)
@@ -111,6 +113,7 @@ class LiveEdge:
         self.thread = None
         self.health_lock = threading.Lock()
         self.health = {}
+        self.pressure = {}
         self.signaling_url = signaling_origin(signaling_url) if signaling_url else None
         self.uplink_bps, self.stream_bps = 6_000_000, 2_000_000
         # Key by (camera, exchange). A None exchange denotes the shared WHIP publisher.
@@ -125,6 +128,20 @@ class LiveEdge:
             encoder.max_bitrate = min(self.stream_bps, self.uplink_bps // len(self.publishers))
             encoder.target_bitrate = common
 
+    def _retire_publisher(self, key):
+        camera, peer = key
+        encoder = self.publishers.pop(key)
+        self.rate_proposals.pop(key)
+        relay = (camera, None)
+        if peer and relay in self.publishers:
+            # WHIP starts at the reduced overlap rate. Reuse the departing
+            # peer's share without exceeding the previous aggregate target.
+            current = self.publishers[relay].target_bitrate
+            recovered = current + min(current, encoder.target_bitrate)
+            self.rate_proposals[relay] = min(self.stream_bps, self.uplink_bps // len(self.publishers),
+                                             max(self.rate_proposals[relay], recovered))
+        self._share_rates()
+
     def offer(self, camera, capture_us, payload):
         self.mailbox.offer(camera, capture_us, payload)
 
@@ -135,7 +152,10 @@ class LiveEdge:
 
     def status(self):
         with self.health_lock:
+            now = time.monotonic()
             return dict(source_ended=self.mailbox.ended, source_clock=self.source_clock,
+                        congested_peers=[peer_tag(peer) for peer, history in self.pressure.items()
+                                         if history.sustained(now)],
                         cameras={k: dict(v) for k, v in self.health.items()})
 
     def _status(self, camera, **fields):
@@ -157,7 +177,6 @@ class LiveEdge:
 
         owner = self
         from .live_codec import install_encoder
-        from .live_rate import UplinkRate
         encoder = None
 
         class CameraTrack(VideoStreamTrack):
@@ -246,6 +265,9 @@ class LiveEdge:
                 next_stats = 0
                 previous_packets = previous_nacks = 0
                 rate = UplinkRate(time.monotonic())
+                if peer:
+                    with self.health_lock:
+                        self.pressure[peer] = PeerPressure()
                 while not self.stop_event.is_set() and pc.connectionState not in ("failed", "closed"):
                     if time.monotonic() >= next_stats:
                         stats = await sender.getStats()
@@ -260,7 +282,11 @@ class LiveEdge:
                                 feedback["nack_loss"] = min(1, (encoder.recovery.nacked - previous_nacks)
                                                             / max(1, item.packetsSent - previous_packets))
                                 previous_packets, previous_nacks = item.packetsSent, encoder.recovery.nacked
-                        self.rate_proposals[key] = rate.update(time.monotonic(), self.rate_proposals[key], encoder.max_bitrate, **feedback)
+                        now = time.monotonic()
+                        self.rate_proposals[key] = rate.update(now, self.rate_proposals[key], encoder.max_bitrate, **feedback)
+                        if peer:
+                            with self.health_lock:
+                                self.pressure[peer].observe(now, rate, self.rate_proposals[key], encoder.max_bitrate)
                         self._share_rates()
                         self._status(camera, encoder_bitrate_bps=encoder.target_bitrate, rate_reason=rate.reason,
                                      encode_calls=encoder.encode_calls, encode_seconds=encoder.encode_seconds,
@@ -270,9 +296,9 @@ class LiveEdge:
                         next_stats = time.monotonic() + 1
                     await asyncio.sleep(.1)
         finally:
-            self.publishers.pop(key, None)
-            self.rate_proposals.pop(key, None)
-            self._share_rates()
+            with self.health_lock:
+                self.pressure.pop(peer, None)
+            self._retire_publisher(key)
             track.stop()
             await pc.close()
             if resource:
