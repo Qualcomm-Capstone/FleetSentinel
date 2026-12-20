@@ -104,3 +104,68 @@ def test_receiving_picture_ends_start_deadline_and_switch_starts_new_deadline(se
     switched = service.change(view["id"], camera="CAM_BACK")
     assert switched["first_frame_ms"] is None
     assert switched["connect_until_ms"] == clock[0] + 30_000
+
+
+def test_uplink_is_vehicle_wide_and_handover_is_per_viewer(tmp_path):
+    sessions = LiveSessions(tmp_path / "live.sqlite", direct=True, uplink_bps=6_000_000)
+    try:
+        front = sessions.start("vehicle-1")
+        second = sessions.start("vehicle-1")
+        assert front["route"] == second["route"] == "peer"
+        a, b = [sessions.negotiate(v["id"], v["stream"]) for v in (front, second)]
+        assert a not in str(sessions.get(front["id"]))
+        back = sessions.start("vehicle-1", "CAM_BACK")
+        assert back["route"] == "peer"
+        third = sessions.start("vehicle-1")
+        assert third["route"] == "mediamtx"
+        assert sessions.get(back["id"])["route"] == "peer"
+        def targets():
+            command = sessions.command("vehicle-1")
+            validate_live_command(command)
+            return next(c for c in command["channels"] if c["camera"] == "CAM_FRONT")
+        assert targets()["media"] and set(targets()["peers"]) == {a, b}
+        assert not sessions.switched_to_relay(front["id"], back["stream"])
+        sessions.change(front["id"], frame_received=True)
+        assert set(targets()["peers"]) == {a, b}
+        assert sessions.switched_to_relay(front["id"], front["stream"])
+        assert targets()["peers"] == [b]
+        sessions.stop(third["id"])
+        sessions.stop(front["id"])
+        assert sessions.get(second["id"])["route"] == "mediamtx"
+        sessions.stop(second["id"])
+        assert sessions.start("vehicle-1")["route"] == "peer"
+    finally:
+        sessions.close()
+
+
+def test_admission_and_stale_offers_cannot_replace_existing_stream(tmp_path):
+    sessions = LiveSessions(tmp_path / "live.sqlite", direct=True, uplink_bps=100_000)
+    try:
+        view = sessions.start("vehicle-1")
+        first = sessions.negotiate(view["id"], view["stream"])
+        with pytest.raises(SessionError, match="uplink"):
+            sessions.start("vehicle-1")
+        target, = sessions.command("vehicle-1")["channels"]
+        assert target["peers"] == [first] and not target["media"]
+        sessions.change(view["id"], camera="CAM_BACK")
+        with pytest.raises(SessionError, match="stale"):
+            sessions.negotiate(view["id"], view["stream"])
+        assert sessions.command("vehicle-1")["channels"][0]["peers"] == []
+    finally:
+        sessions.close()
+
+
+def test_turn_credentials_expire_and_do_not_expose_shared_secret():
+    import base64
+    import hmac
+    import time
+    from fleetsentinel_ingest.live_signaling import Signaling
+    with pytest.raises(ValueError, match="HTTPS"):
+        Signaling("http://remote.invalid", "x" * 32)
+    service = Signaling("https://signal.test", "x" * 32, stun="stun:ice.test", turn="turn:ice.test",
+                        turn_secret="shared-key")
+    stun, turn = service.ice_servers()
+    assert stun == {"urls": "stun:ice.test"}
+    assert 890 <= int(turn["username"].split(":")[0]) - int(time.time()) <= 900
+    assert base64.b64decode(turn["credential"]) == hmac.digest(b"shared-key", turn["username"].encode(), "sha1")
+    assert "shared-key" not in str(turn)

@@ -82,6 +82,7 @@ export function LiveCamera({ vehicle }: { vehicle: string }) {
   const video = useRef<HTMLVideoElement>(null);
   const current = useRef<LiveView | null>(null);
   const receiver = useRef<LiveReceiver | null>(null);
+  const pendingRelay = useRef<LiveReceiver | null>(null);
   const latestFrame = useRef<FrameMeasurement | null>(null);
   const requestedAt = useRef(0);
   const retryAt = useRef(0);
@@ -143,13 +144,35 @@ export function LiveCamera({ vehicle }: { vehicle: string }) {
     finally { setSaving(false); }
   }
 
-  function connect(value: LiveView) {
-    receiver.current?.close();
+  function cancelRelay() {
+    pendingRelay.current?.close();
+    pendingRelay.current = null;
+  }
+
+  function connect(value: LiveView, handover = false) {
     if (!video.current || value.ended) return;
-    setStatus("연결 중");
+    if (handover && pendingRelay.current) return;
+    if (!handover) {
+      cancelRelay();
+      receiver.current?.close();
+      setStatus("연결 중");
+    }
+    const target = handover ? document.createElement("video") : video.current;
+    target.muted = true;
+    target.playsInline = true;
     retryAt.current = performance.now();
     laggingSince.current = null;
-    const instance = new LiveReceiver(video.current, value, (measurement) => {
+    const instance = new LiveReceiver(target, value, (measurement) => {
+      if (pendingRelay.current === instance && video.current && current.current?.stream === value.stream) {
+        const previous = receiver.current;
+        instance.attach(video.current);
+        receiver.current = instance;
+        pendingRelay.current = null;
+        previous?.close();
+        void liveRequest(`/${value.id}`, "PATCH", {
+          frame_received: true, frame_stream: value.stream, frame_route: "mediamtx",
+        }).catch(() => {}); // The heartbeat repeats this receipt.
+      }
       if (receiver.current !== instance || current.current?.stream !== value.stream) return;
       latestFrame.current = measurement;
       if (metrics.current.count === 0) {
@@ -163,14 +186,18 @@ export function LiveCamera({ vehicle }: { vehicle: string }) {
       setFrame(measurement);
       setPictureAgeMs(measurement.ageMs);
       setStatus(measurement.ageMs > 1000 ? "영상 지연" : "시청 중");
-    }, setStatus, requestedAt.current, value.clock_offset_ms ?? 0, () => {
+    }, state => { if (receiver.current === instance) setStatus(state); }, requestedAt.current, value.clock_offset_ms ?? 0, () => {
       if (receiver.current === instance) {
         setFrame(null);
         setStatus("프레임 촬영 시각 확인 중");
       }
     });
-    receiver.current = instance;
+    if (handover) {
+      pendingRelay.current = instance;
+      window.setTimeout(() => { if (pendingRelay.current === instance) cancelRelay(); }, 12_000);
+    } else receiver.current = instance;
     void instance.start().catch((error) => {
+      if (pendingRelay.current === instance) { cancelRelay(); return; }
       if (receiver.current === instance && !closed.current) {
         terminalError.current = error instanceof UnsupportedLiveCodec;
         instance.close();
@@ -200,6 +227,7 @@ export function LiveCamera({ vehicle }: { vehicle: string }) {
   }
 
   async function stop(reason = "시청 종료") {
+    cancelRelay();
     receiver.current?.close();
     receiver.current = null;
     const old = current.current;
@@ -266,6 +294,7 @@ export function LiveCamera({ vehicle }: { vehicle: string }) {
       } finally { polling = false; }
     }, 2000);
     const release = () => {
+      cancelRelay();
       receiver.current?.close();
       if (current.current) void fetch(`/api/live/views/${current.current.id}`, { method: "DELETE", keepalive: true });
       current.current = null;
@@ -273,7 +302,7 @@ export function LiveCamera({ vehicle }: { vehicle: string }) {
     const beat = setInterval(() => {
       const value = current.current;
       if (!value) return;
-      void liveRequest(`/${value.id}`, "PATCH", { frame_received: latestFrame.current !== null, frame_stream: value.stream }).then((next) => {
+      void liveRequest(`/${value.id}`, "PATCH", { frame_received: latestFrame.current !== null, frame_stream: value.stream, frame_route: latestFrame.current?.path === "MediaMTX" ? "mediamtx" : "peer" }).then((next) => {
         if (current.current?.id !== next.id || current.current?.stream !== value.stream || (next.mutation_version ?? 0) < mutationVersion.current) return;
         if (next.ended) {
           void stop(next.ended === "START_TIMEOUT" ? "30초 동안 연결되지 않아 요청이 취소됐습니다. 다시 요청해 주세요." : "시청 세션이 종료됐습니다.");
@@ -282,8 +311,11 @@ export function LiveCamera({ vehicle }: { vehicle: string }) {
         current.current = next;
         setView(next);
         if (next.edge?.source_ended) {
+          cancelRelay();
           receiver.current?.close();
           setStatus("주행 구간 종료");
+        } else if (next.route === "mediamtx" && receiver.current?.route === "peer") {
+          connect(next, true);
         }
       }).catch(() => setStatus("관제 연결 확인 중"));
     }, 5000);
@@ -298,7 +330,7 @@ export function LiveCamera({ vehicle }: { vehicle: string }) {
       const seconds = Math.max(0, Math.ceil((value.expires_ms - serverNow) / 1000));
       setRemaining(seconds);
       if (!seconds) { void stop(); return; }
-      if (terminalError.current) return;
+      if (terminalError.current || pendingRelay.current) return;
       const now = performance.now();
       const age = latestFrame.current ? latestFrame.current.ageMs + now - latestFrame.current.shownMs : 0;
       if (latestFrame.current) setPictureAgeMs(age);
@@ -316,8 +348,13 @@ export function LiveCamera({ vehicle }: { vehicle: string }) {
       const last = latestFrame.current?.shownMs ?? retryAt.current;
       if (now - last > 1000 && !value.edge?.source_ended) setStatus("화면 갱신 지연");
       const delayed = laggingSince.current !== null && now - laggingSince.current >= 1000;
-      if ((now - Math.max(last, retryAt.current) > 3000 || (delayed && now - retryAt.current > 3000))
-        && !value.edge?.source_ended) connect(value);
+      // aiortc answers a fresh offer on a new connection after a network change.
+      // Leave time to gather TURN candidates at both ends before retrying.
+      const retryMs = value.route === "peer" && (!latestFrame.current || last < retryAt.current) ? 15_000 : 3000;
+      if ((now - Math.max(last, retryAt.current) > retryMs || (delayed && now - retryAt.current > retryMs))
+        && !value.edge?.source_ended) {
+        connect(value, value.route === "mediamtx" && receiver.current?.route === "peer");
+      }
     }, 500);
     window.addEventListener("pagehide", release);
     return () => {
@@ -390,7 +427,7 @@ export function LiveCamera({ vehicle }: { vehicle: string }) {
               <p>{sourceEnded ? "다음 주행에서 다시 연결할 수 있습니다." : view || busy ? "첫 프레임을 기다리고 있습니다." : "라이브 시작을 누르면 선택한 카메라 영상이 표시됩니다."}</p>
             </div>}
             <span className={`lc-video-badge ${fresh ? "is-live" : ""}`}><span className="lc-dot" />{fresh ? "LIVE" : hasPicture ? "DELAYED" : "STANDBY"}</span>
-            <span className="lc-camera-id">{camera}</span>
+            <span className="lc-camera-id">{camera}{frame?.path && ` · ${frame.path}`}</span>
             {hasPicture && <span className="lc-video-clock">촬영 <time>{captureTime}</time></span>}
           </div>
           <div className="lc-feed-foot">

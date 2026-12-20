@@ -57,6 +57,7 @@ Qualcomm 기업 연계 캡스톤 [AutoNotify](https://github.com/Qualcomm-Capsto
 |---|---|
 | [edge](edge/) | 차량 수집기, MQTT 전송, 클립 업로드, 라이브 송출 |
 | [exploration](exploration/) | Webots 시뮬레이션, nuScenes 재생, 관제 명령 처리 |
+| [service-signaling](backend/service-signaling/) | 차량과 브라우저 간 SDP 및 ICE 후보 교환 |
 | [service-telemetry-ingestion](backend/service-telemetry-ingestion/) | MQTT 배치 검증, Kafka 기록, 저장 ACK 전송 |
 | [service-clip-upload](backend/service-clip-upload/) | 클립 업로드 제어, PostgreSQL 작업 관리, 기존 gRPC 수집 |
 | [flink-pipeline](flink-pipeline/) | 신호 검증과 중복 제거, 좌표 변환, ClickHouse 적재, 이상 탐지 |
@@ -86,13 +87,24 @@ make simulator-viewer
 ```sh
 exploration/.venv/bin/pip install -r exploration/requirements-live.txt
 npm ci --prefix frontend
-./backend/gradlew -p backend :service-clip-upload:bootJar
 bash scripts/build-validation-minio.sh
 docker network inspect fleet >/dev/null 2>&1 || docker network create fleet
 make simulator-live
 ```
 
 터미널에 `DEMO_READY`와 함께 표시된 주소를 열고 **Webots 주행 시작** → **라이브 시작**을 누릅니다. 5초 이상 시청한 뒤 저장 구간을 5초로 지정하고 **영상 구간 저장**을 누릅니다. 데모를 종료하면 임시 저장소도 삭제되므로 필요한 파일은 종료 전에 내려받습니다.
+
+`make simulator-live`는 Spring 시그널링과 임시 coturn을 함께 시작합니다. 기본적으로 직접 연결을 시도하며, `LIVE_UPLINK_BPS=2000000 make simulator-live`로 실행하면 같은 카메라를 두 번째 브라우저에서 열 때 MediaMTX 전환을 확인할 수 있습니다. Chrome과 Docker가 있으면 `make live-routing-test`로 데이터셋 없이 직접 연결, 강제 TURN, 중계 전환을 검증합니다.
+
+별도의 로컬 coturn을 지정하려면 새 임시 비밀값을 생성해 같은 셸에서 다음 명령을 실행합니다. 테스트 후 `docker compose --env-file /dev/null -p fleet-live -f infra/live-media-compose.yml --profile turn down`으로 종료합니다.
+
+```sh
+export TURN_SHARED_SECRET="$(openssl rand -hex 32)"
+docker compose --env-file /dev/null -p fleet-live -f infra/live-media-compose.yml --profile turn up -d turn
+STUN_URL=stun:127.0.0.1:3478 TURN_URL=turn:127.0.0.1:3478 make simulator-live
+```
+
+독립 실행 시 `make signaling-build`로 만든 JAR과 `exploration/scripts/live_control.py`에 동일한 32자 이상의 `SIGNALING_SECRET`을 주입합니다. 제어 서비스와 차량 실행기에 `--signaling-url http://127.0.0.1:8096`을 지정하고, 제어 서비스에서 `--stun-url`과 `--turn-url`을 선택합니다. 시그널링 URL을 생략하면 기존 MediaMTX 전용 모드로 동작합니다. 로컬 구성은 단일 시그널링 인스턴스를 사용합니다. 외부 차량에는 HTTPS, 운영자 인증과 외부에서 도달 가능한 TURN 주소가 필요합니다.
 
 </details>
 
@@ -142,7 +154,8 @@ Webots 시뮬레이션과 nuScenes 주행 기록을 사용해 로컬에서 검�
 Java 모듈은 JDK 21(API·게이트웨이)과 JDK 17(Flink)을 사용합니다. 통합 테스트에는 Docker가 필요합니다. 차량 수집 테스트는 앞에서 구성한 Python 환경을 사용합니다.
 
 ```sh
-./backend/gradlew -p backend clean build
+bash scripts/build-validation-minio.sh
+FLEET_TEST_MINIO_IMAGE=fleet-minio:RELEASE.2025-04-08T15-41-24Z ./backend/gradlew -p backend clean build
 ./flink-pipeline/gradlew -p flink-pipeline clean build
 make mqtt-test
 make mqtt-integration-test

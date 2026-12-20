@@ -9,7 +9,7 @@ import secrets
 import time
 from urllib.parse import urlsplit
 
-from aiohttp import ClientSession, ClientTimeout, web
+from aiohttp import ClientError, ClientSession, ClientTimeout, web
 
 from .command_service import CommandStore
 from .live_signals import LiveSignals
@@ -20,8 +20,10 @@ LIVE_TOPICS = ("fleet/v1/+/reported", "fleet/v1/+/up/status", "fleet/v1/+/up/eve
 
 
 class LiveControl:
-    def __init__(self, path, connection, media_url, *, media_api_url=None):
-        self.sessions = LiveSessions(path)
+    def __init__(self, path, connection, media_url, *, media_api_url=None, signaling=None,
+                 uplink_bps=6_000_000, stream_bps=2_000_000):
+        self.signaling = signaling
+        self.sessions = LiveSessions(path, direct=signaling is not None, uplink_bps=uplink_bps, stream_bps=stream_bps)
         self.commands = CommandStore(path)
         self.commands.db.execute("CREATE TABLE IF NOT EXISTS completed_exports (request_id TEXT PRIMARY KEY, result BLOB NOT NULL)")
         self.connection = connection
@@ -83,10 +85,30 @@ class LiveControl:
     def view(self, sid):
         value = self.sessions.get(sid)
         value["cameras"] = self.sessions.cameras
-        if value.get("stream"):
+        if value.get("route") == "peer":
+            value["ice_servers"] = self.signaling.ice_servers()
+        elif value.get("stream"):
             value["whep_url"] = self.media_url + "/" + value["stream"] + "/whep"
         value["edge"] = self.reports.get(value["vehicle"], {}).get("live")
         return value
+
+    async def offer(self, request):
+        if not self.signaling:
+            raise web.HTTPNotFound()
+        sid = request.match_info["sid"]
+        body = await request.json()
+        sdp = body["sdp"]
+        if not isinstance(sdp, str) or len(sdp) > 32768 or not sdp.startswith("v=0"):
+            raise web.HTTPBadRequest()
+        peer = self.sessions.negotiate(sid, body["stream"])
+        self.sync(self.sessions.get(sid)["vehicle"])
+        try:
+            answer = await self.signaling.exchange(peer, sdp)
+        except (ClientError, OSError, asyncio.TimeoutError):
+            raise web.HTTPServiceUnavailable() from None
+        if not self.sessions.owns_exchange(sid, peer):
+            raise web.HTTPConflict()
+        return web.Response(text=answer, content_type="application/sdp")
 
     async def start_view(self, request):
         body = await request.json()
@@ -150,7 +172,9 @@ class LiveControl:
                                      mutation_version=body.get("mutation_version"),
                                      frame_received=body.get("frame_received", False)
                                      and body.get("frame_stream") == before.get("stream"))
-        if before["camera"] != value["camera"]:
+        handover = (body.get("frame_received") and body.get("frame_route") == "mediamtx"
+                    and self.sessions.switched_to_relay(sid, body.get("frame_stream")))
+        if handover or before["camera"] != value["camera"]:
             self.sync(value["vehicle"])
         return web.json_response(self.view(sid))
 
@@ -319,8 +343,9 @@ class LiveControl:
                 return response
             except (ValueError, KeyError, TypeError) as exc:
                 return web.json_response({"error": str(exc)}, status=400)
-        app = web.Application(middlewares=[errors], client_max_size=8192)
+        app = web.Application(middlewares=[errors], client_max_size=49152)
         app.router.add_post("/api/live/views", self.start_view)
+        app.router.add_post("/api/live/views/{sid}/offer", self.offer)
         app.router.add_get("/api/live/views/{sid}", self.get_view)
         app.router.add_patch("/api/live/views/{sid}", self.change_view)
         app.router.add_get("/api/live/views/{sid}/signals", self.view_signals)

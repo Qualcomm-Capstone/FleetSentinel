@@ -38,6 +38,7 @@ def main(argv=None):
     parser.add_argument("--host", default="localhost", help="MQTT broker")
     parser.add_argument("--port", type=int, default=8883, help="MQTT port")
     parser.add_argument("--pki", type=Path)
+    parser.add_argument("--signaling-url", help="trusted Spring WebRTC signaling origin")
     parser.add_argument("--media-url", help="enable hardware WebRTC; raw clip uploads additionally require --object-ca (MQTT required)")
     parser.add_argument("--object-ca", type=Path, help="CA for the HTTPS object store")
     parser.add_argument("--post-capture-seconds", type=positive, default=30,

@@ -17,6 +17,8 @@ import threading
 import time
 from urllib.parse import urljoin, urlsplit
 
+from .live_signaling import fetch_offer, signaling_origin
+
 LOG = logging.getLogger(__name__)
 MARKER_HEIGHT = 16
 MARKER_CELL = 6
@@ -92,7 +94,7 @@ class LatestFrames:
 
 
 class LiveEdge:
-    def __init__(self, store, media_url, *, transport=None, ice_servers=(), source_clock="wall", encoder_backend="software"):
+    def __init__(self, store, media_url, *, transport=None, ice_servers=(), signaling_url=None, source_clock="wall", encoder_backend="software"):
         parsed = urlsplit(media_url)
         if parsed.scheme not in ("https", "http") or not parsed.hostname or parsed.username:
             raise ValueError("invalid configured media endpoint")
@@ -109,16 +111,18 @@ class LiveEdge:
         self.thread = None
         self.health_lock = threading.Lock()
         self.health = {}
-        # Owned by the media event loop. Same-camera viewers share one entry.
+        self.signaling_url = signaling_origin(signaling_url) if signaling_url else None
+        self.uplink_bps, self.stream_bps = 6_000_000, 2_000_000
+        # Key by (camera, exchange). A None exchange denotes the shared WHIP publisher.
         self.publishers = {}
         self.rate_proposals = {}
 
     def _share_rates(self):
         if not self.publishers:
             return
-        common = min(2_000_000, 6_000_000 // len(self.publishers), *self.rate_proposals.values())
+        common = min(self.stream_bps, self.uplink_bps // len(self.publishers), *self.rate_proposals.values())
         for encoder in self.publishers.values():
-            encoder.max_bitrate = min(2_000_000, 6_000_000 // len(self.publishers))
+            encoder.max_bitrate = min(self.stream_bps, self.uplink_bps // len(self.publishers))
             encoder.target_bitrate = common
 
     def offer(self, camera, capture_us, payload):
@@ -145,7 +149,7 @@ class LiveEdge:
             return self.mailbox.is_stale(camera, capture_us)
         return time.time_ns() // 1000 - capture_us > 1_000_000
 
-    async def _publish(self, camera, stream, publish_token):
+    async def _publish(self, camera, stream, publish_token, peer=None):
         import aiohttp
         import av
         from PIL import Image
@@ -195,16 +199,22 @@ class LiveEdge:
                 from aiortc.mediastreams import MediaStreamError
                 raise MediaStreamError
 
-        pc = RTCPeerConnection(RTCConfiguration(iceServers=[RTCIceServer(**s) for s in self.ice_servers]))
+        key = (camera, peer)
+        servers = self.ice_servers
+        if peer:
+            if not self.signaling_url:
+                raise ValueError("peer route requires a configured signaling endpoint")
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=3)) as http:
+                offer = await fetch_offer(http, self.signaling_url, peer)
+            servers = offer["ice_servers"]
+        pc = RTCPeerConnection(RTCConfiguration(iceServers=[RTCIceServer(**s) for s in servers]))
         track = CameraTrack()
         sender = pc.addTrack(track)
-        # Six distinct requested cameras share a conservative 6 Mbps ceiling.
-        # Same-camera viewers never increase the number of encoders.
-        desired = json.loads(self.store.get_meta("live_desired") or "{}")
-        encoder = install_encoder(sender, min(2_000_000, 6_000_000 // max(1, len(desired.get("channels", [])))), backend=self.encoder_backend)
+        ceiling = min(self.stream_bps, self.uplink_bps // (len(self.publishers) + 1))
+        encoder = install_encoder(sender, ceiling, backend=self.encoder_backend)
         initial_rate = min((e.target_bitrate for e in self.publishers.values()), default=encoder.target_bitrate)
-        self.publishers[camera] = encoder
-        self.rate_proposals[camera] = initial_rate
+        self.publishers[key] = encoder
+        self.rate_proposals[key] = initial_rate
         self._share_rates()
         codecs = [c for c in RTCRtpSender.getCapabilities("video").codecs if c.mimeType == "video/H264"]
         pc.getTransceivers()[0].setCodecPreferences(codecs)
@@ -212,25 +222,31 @@ class LiveEdge:
         self._status(camera, state="CONNECTING", stream=stream)
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=8)) as http:
-                await pc.setLocalDescription(await pc.createOffer())
-                endpoint = self.media_url + "/" + stream + "/whip"
-                async with http.post(endpoint, data=pc.localDescription.sdp,
-                                     headers={"Content-Type": "application/sdp",
-                                              "Authorization": "Bearer " + publish_token}) as response:
-                    if response.status != 201:
-                        raise ConnectionError(f"WHIP HTTP {response.status}")
-                    resource = urljoin(endpoint, response.headers["Location"])
-                    # Never follow a relay-provided location to another origin.
-                    if urlsplit(resource).netloc != urlsplit(endpoint).netloc:
-                        raise ValueError("WHIP resource changed origin")
-                    await pc.setRemoteDescription(RTCSessionDescription(await response.text(), "answer"))
+                if peer:
+                    await pc.setRemoteDescription(RTCSessionDescription(offer["sdp"], "offer"))
+                    await pc.setLocalDescription(await pc.createAnswer())
+                    async with http.post(self.signaling_url + "/answers", data=pc.localDescription.sdp,
+                            headers={"Content-Type": "application/sdp", "Authorization": "Bearer " + peer},
+                            allow_redirects=False) as response:
+                        if response.status != 200:
+                            raise ConnectionError("peer negotiation expired")
+                else:
+                    await pc.setLocalDescription(await pc.createOffer())
+                    endpoint = self.media_url + "/" + stream + "/whip"
+                    async with http.post(endpoint, data=pc.localDescription.sdp,
+                                         headers={"Content-Type": "application/sdp",
+                                                  "Authorization": "Bearer " + publish_token}) as response:
+                        if response.status != 201:
+                            raise ConnectionError(f"WHIP HTTP {response.status}")
+                        resource = urljoin(endpoint, response.headers["Location"])
+                        # Never follow a relay-provided location to another origin.
+                        if urlsplit(resource).netloc != urlsplit(endpoint).netloc:
+                            raise ValueError("WHIP resource changed origin")
+                        await pc.setRemoteDescription(RTCSessionDescription(await response.text(), "answer"))
                 next_stats = 0
                 previous_packets = previous_nacks = 0
                 rate = UplinkRate(time.monotonic())
                 while not self.stop_event.is_set() and pc.connectionState not in ("failed", "closed"):
-                    desired = json.loads(self.store.get_meta("live_desired") or "{}")
-                    encoder.max_bitrate = min(2_000_000, 6_000_000 // max(1, len(desired.get("channels", []))))
-                    encoder.target_bitrate = encoder.target_bitrate
                     if time.monotonic() >= next_stats:
                         stats = await sender.getStats()
                         feedback = {}
@@ -244,7 +260,7 @@ class LiveEdge:
                                 feedback["nack_loss"] = min(1, (encoder.recovery.nacked - previous_nacks)
                                                             / max(1, item.packetsSent - previous_packets))
                                 previous_packets, previous_nacks = item.packetsSent, encoder.recovery.nacked
-                        self.rate_proposals[camera] = rate.update(time.monotonic(), self.rate_proposals[camera], encoder.max_bitrate, **feedback)
+                        self.rate_proposals[key] = rate.update(time.monotonic(), self.rate_proposals[key], encoder.max_bitrate, **feedback)
                         self._share_rates()
                         self._status(camera, encoder_bitrate_bps=encoder.target_bitrate, rate_reason=rate.reason,
                                      encode_calls=encoder.encode_calls, encode_seconds=encoder.encode_seconds,
@@ -254,8 +270,8 @@ class LiveEdge:
                         next_stats = time.monotonic() + 1
                     await asyncio.sleep(.1)
         finally:
-            self.publishers.pop(camera, None)
-            self.rate_proposals.pop(camera, None)
+            self.publishers.pop(key, None)
+            self.rate_proposals.pop(key, None)
             self._share_rates()
             track.stop()
             await pc.close()
@@ -276,21 +292,38 @@ class LiveEdge:
                 active = desired.get("channels", []) if desired.get("expires_at_ms", 0) > time.time_ns() // 1_000_000 else []
                 if self.mailbox.ended:
                     active = []
-                wanted = {c["camera"]: (c["stream"], c["publish_token"]) for c in active}
+                self.uplink_bps = desired.get("uplink_bps", 6_000_000)
+                self.stream_bps = desired.get("stream_bps", 2_000_000)
+                wanted = {}
+                for channel in active:
+                    camera = channel["camera"]
+                    target = (channel["stream"], channel["publish_token"])
+                    if channel.get("media", True):
+                        wanted[camera, None] = target
+                    for peer in channel.get("peers", []):
+                        wanted[camera, peer] = target
                 if self.transport is not None:
                     self.transport.set_live_priority(bool(wanted))
-                for camera, (target, task) in list(tasks.items()):
-                    if wanted.get(camera) != target or task.done():
+                for key, (target, task) in list(tasks.items()):
+                    camera, peer = key
+                    if wanted.get(key) != target or task.done():
                         task.cancel()
-                        result = await asyncio.gather(task, return_exceptions=True)
-                        if task.done() and result and isinstance(result[0], Exception):
-                            LOG.warning("Live publisher %s reconnecting (%s)", camera, type(result[0]).__name__)
-                            retries[camera] = time.monotonic() + .5
-                        self._status(camera, state="SOURCE_ENDED" if self.mailbox.ended else "STOPPED")
-                        del tasks[camera]
-                for camera, target in wanted.items():
-                    if camera not in tasks and time.monotonic() >= retries.get(camera, 0):
-                        tasks[camera] = (target, asyncio.create_task(self._publish(camera, *target)))
+                        result, = await asyncio.gather(task, return_exceptions=True)
+                        if isinstance(result, Exception):
+                            LOG.warning("Live publisher %s stopped (%s)", camera, type(result).__name__)
+                        if key in wanted:
+                            # Only WHIP can reconnect autonomously. A fresh browser
+                            # negotiation supplies new ICE credentials and a new key.
+                            retries[key] = float("inf") if peer else time.monotonic() + .5
+                        if not any(k[0] == camera for k in wanted):
+                            self._status(camera, state="SOURCE_ENDED" if self.mailbox.ended else "STOPPED")
+                        del tasks[key]
+                for key in retries.keys() - wanted.keys():
+                    del retries[key]
+                for key, target in wanted.items():
+                    if key not in tasks and time.monotonic() >= retries.get(key, 0):
+                        camera, peer = key
+                        tasks[key] = (target, asyncio.create_task(self._publish(camera, *target, peer)))
                 await asyncio.sleep(.05)
         finally:
             for _, task in tasks.values():

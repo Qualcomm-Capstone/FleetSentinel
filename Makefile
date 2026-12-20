@@ -94,7 +94,15 @@ simulator-ingest: webots-ingest ## 기본 Webots 신호를 MQTT로 수집
 simulator-test: webots-test webots-native-test ## Webots 단위 검증 및 실제 12센서/MCAP 검증
 simulator-viewer: ## 완료한 Webots MCAP를 브라우저 재생용으로 준비
 	PYTHONPATH=exploration exploration/.venv/bin/python exploration/scripts/prepare_webots_viewer.py --state-dir $(WEBOTS_STATE)
-simulator-live: ingestion-build ## Webots 카메라 → MediaMTX 라이브·원본 저장 데모 (Node 22.12+)
+.PHONY: signaling-build live-routing-test
+signaling-build: ## Spring WebRTC 시그널링 서버 빌드
+	$(GRADLE) :service-signaling:bootJar
+
+live-routing-test: signaling-build ## 합성 영상으로 P2P, TURN 및 MediaMTX 전환 검증
+	cd exploration && RUN_LIVE_ROUTING=1 PYTHONPATH=. .venv/bin/python -m pytest -q --tb=short tests/test_live_routing.py
+
+simulator-live: ingestion-build signaling-build ## Webots 카메라 → WebRTC 라이브·원본 저장 데모 (Node 22.12+)
+	$(GRADLE) :service-clip-upload:bootJar
 	PYTHONPATH=exploration exploration/.venv/bin/python exploration/scripts/live_demo.py --node $(NODE)
 
 .PHONY: fleet-plan fleet-replay

@@ -13,3 +13,24 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     mem_limit: 256m
+  turn:
+    profiles: [turn]
+    image: coturn/coturn:4.6.3@sha256:71c3c990283385567f11794ee692e3a47b66fd9b0bb39e42afbe776e331dd888
+    ports:
+      - "127.0.0.1:3478:3478/udp"
+      - "127.0.0.1:3478:3478/tcp"
+      - "127.0.0.1:49160-49179:49160-49179/udp"
+    secrets: [turn_secret]
+    tmpfs: [/tmp]
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        umask 077
+        test -s /run/secrets/turn_secret
+        printf 'static-auth-secret=%s\n' "$$(cat /run/secrets/turn_secret)" > /tmp/turn.conf
+        exec turnserver -c /tmp/turn.conf --realm=fleet.test --use-auth-secret \
+          --no-cli --no-tls --no-dtls --no-multicast-peers --log-file=stdout \
+          --min-port=49160 --max-port=49179 --pidfile=/tmp/turn.pid
+secrets:
+  turn_secret:
+    environment: TURN_SHARED_SECRET

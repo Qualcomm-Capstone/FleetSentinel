@@ -57,6 +57,7 @@ After an unexpected stop, for example, the operator can review speed and steerin
 |---|---|
 | [edge](edge/) | Vehicle collection, MQTT delivery, clip uploads and live video |
 | [exploration](exploration/) | Webots simulation, nuScenes replay, and fleet commands |
+| [service-signaling](backend/service-signaling/) | SDP and ICE candidate exchange between vehicles and browsers |
 | [service-telemetry-ingestion](backend/service-telemetry-ingestion/) | MQTT batch validation, Kafka publishing and storage acknowledgments |
 | [service-clip-upload](backend/service-clip-upload/) | Clip uploads, PostgreSQL job tracking, and legacy gRPC ingestion |
 | [flink-pipeline](flink-pipeline/) | Validation, deduplication, coordinate transforms, ClickHouse writes, and alert detection |
@@ -86,13 +87,24 @@ In addition to the Python environment above, install JDK 21, Node.js 22.12 or la
 ```sh
 exploration/.venv/bin/pip install -r exploration/requirements-live.txt
 npm ci --prefix frontend
-./backend/gradlew -p backend :service-clip-upload:bootJar
 bash scripts/build-validation-minio.sh
 docker network inspect fleet >/dev/null 2>&1 || docker network create fleet
 make simulator-live
 ```
 
 Open the URL printed after `DEMO_READY`. Select **Webots 주행 시작** to start driving, then **라이브 시작** to watch. After at least five seconds, set the duration to five seconds and select **영상 구간 저장**. Download any files you want to keep before stopping the demo, which removes its temporary storage.
+
+`make simulator-live` starts Spring signaling and an ephemeral coturn container. Use `LIVE_UPLINK_BPS=2000000 make simulator-live` and open the same camera in two browsers to trigger MediaMTX handover. With Chrome and Docker, `make live-routing-test` checks P2P, forced TURN and handover without a dataset.
+
+To provide a separate local coturn instance, generate a temporary secret and run the commands below in one shell. Stop the instance with `docker compose --env-file /dev/null -p fleet-live -f infra/live-media-compose.yml --profile turn down`.
+
+```sh
+export TURN_SHARED_SECRET="$(openssl rand -hex 32)"
+docker compose --env-file /dev/null -p fleet-live -f infra/live-media-compose.yml --profile turn up -d turn
+STUN_URL=stun:127.0.0.1:3478 TURN_URL=turn:127.0.0.1:3478 make simulator-live
+```
+
+For standalone use, supply the same `SIGNALING_SECRET` (at least 32 characters) to the JAR built by `make signaling-build` and `exploration/scripts/live_control.py`. Pass `--signaling-url http://127.0.0.1:8096` to the controller and vehicle launcher. Configure `--stun-url` and `--turn-url` on the controller. Omitting signaling keeps MediaMTX-only mode. The local setup uses a single signaling instance. Remote use requires HTTPS, operator authentication and a reachable TURN host.
 
 </details>
 
@@ -138,7 +150,8 @@ Local tests use Webots and nuScenes recordings. The mini dataset contains drives
 The API and gateway use JDK 21, and Flink uses JDK 17. Integration tests require Docker. Vehicle tests use the Python environment above.
 
 ```sh
-./backend/gradlew -p backend clean build
+bash scripts/build-validation-minio.sh
+FLEET_TEST_MINIO_IMAGE=fleet-minio:RELEASE.2025-04-08T15-41-24Z ./backend/gradlew -p backend clean build
 ./flink-pipeline/gradlew -p flink-pipeline clean build
 make mqtt-test
 make mqtt-integration-test
@@ -146,7 +159,7 @@ make flink-test
 make simulator-test
 ```
 
-The simulator tests require Webots. For just the Java unit tests, run `./backend/gradlew -p backend :service-api:test :service-clip-upload:test && make flink-test`. The API integration suite (`./backend/gradlew -p backend :service-api:integrationTest`) starts a disposable ClickHouse instance with Testcontainers. To supply your own disposable database, apply [the schema](infra/clickhouse/001-schema.sql) and pass `-PclickhouseTestUrl=jdbc:ch://localhost:8123/fleet`. Never use a shared or production database for these tests.
+The simulator tests require Webots. For just the Java unit tests, run `./backend/gradlew -p backend test && make flink-test`. The API integration suite (`./backend/gradlew -p backend :service-api:integrationTest`) starts a disposable ClickHouse instance with Testcontainers. To supply your own disposable database, apply [the schema](infra/clickhouse/001-schema.sql) and pass `-PclickhouseTestUrl=jdbc:ch://localhost:8123/fleet`. Never use a shared or production database for these tests.
 
 </details>
 

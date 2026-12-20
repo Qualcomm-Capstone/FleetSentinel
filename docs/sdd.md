@@ -48,12 +48,14 @@ nuScenes mini 10장면의 원본 크기를 전체 주행 구간 196.5초로 나�
 ```mermaid
 flowchart TD
     EDGE["차량 수집기"] -->|신호 · 객체| OUTBOX["SQLite 이력 · outbox"]
-    OUTBOX --> MQTT["MQTT 5 (EMQX) · 수집 bridge"]
-    MQTT --> KAFKA["Kafka"]
-    MQTT -->|Kafka 저장 확인| OUTBOX
+    OUTBOX --> MQTT["EMQX"]
+    MQTT --> INGEST["Telemetry Ingestion Service"]
+    INGEST --> KAFKA["Kafka"]
+    INGEST -->|저장 ACK| MQTT
+    MQTT -->|저장 ACK| OUTBOX
     EDGE -->|센서 원본| MCAP["차량 MCAP"]
     MCAP -->|선택한 파일 · HTTPS| OBJ["오브젝트 스토리지"]
-    OBJ -->|크기 · SHA-256 검증| REF["원본 업로드 서비스"]
+    OBJ -->|크기 · SHA-256 검증| REF["Clip Upload Service"]
     REF -->|파일 참조| KAFKA
 ```
 
@@ -81,6 +83,11 @@ flowchart TD
     API -->|REST · SSE| UI["관제 화면"]
     UI -->|시청 · 저장 요청| CTRL["관제 제어 서비스"]
     CTRL -->|차량별 MQTT 명령| EDGE["차량"]
+    CTRL <-->|SDP| SIGNAL["Spring Signaling Service"]
+    EDGE <-->|SDP| SIGNAL
+    EDGE -->|P2P| UI
+    EDGE --> TURN["coturn"]
+    TURN --> UI
     EDGE -->|WebRTC · WHIP| MEDIA["MediaMTX"]
     MEDIA -->|WebRTC · WHEP| UI
 ```
@@ -135,7 +142,7 @@ flowchart LR
 
 **연결 요구사항** N1 · N4
 
-전송 대상은 차량 SQLite의 영속 outbox에 넣는다. 수집 bridge는 MQTT 배치의 모든 레코드를 Kafka에 저장한 뒤 애플리케이션 ACK를 보낸다. 차량은 배치 ID와 시퀀스 범위가 일치하는 ACK를 받으면 outbox에서 정리한다. MQTT QoS 1은 브로커 전달을 확인한다.
+전송 대상은 차량 SQLite의 영속 outbox에 넣는다. Telemetry Ingestion Service는 MQTT 배치의 모든 레코드를 Kafka에 저장한 뒤 애플리케이션 ACK를 보낸다. 차량은 배치 ID와 시퀀스 범위가 일치하는 ACK를 받으면 outbox에서 정리한다. MQTT QoS 1은 브로커 전달을 확인한다.
 
 ```mermaid
 sequenceDiagram
@@ -190,7 +197,11 @@ Flink는 각 체크포인트에 잡 상태와 Kafka 소비 위치를 기록한�
 
 Kafka에 경보를 기록해 API 재시작 중에도 경보 판정을 계속한다. API는 SSE로 시작·복귀를 전달하고, 별도 소비자가 경보 시작을 ClickHouse에 보관해 운행 통계와 사건 조회에 제공한다. 재전달된 경보는 동일한 이벤트 ID로 식별한다.
 
-같은 차량·카메라를 여러 관제자가 열면 차량의 송출 하나를 공유한다. 시청이 끝나면 송출을 정리하고, 시청 중에는 원본 업로드를 대기시켜 영상에 업링크를 우선 배정한다. 관제 화면은 표시 중인 프레임의 촬영 시각을 기준으로 가장 가까운 앞선 신호를 보여 준다. 같은 시간축으로 구간을 저장하면 차량이 선택 카메라 영상 또는 점군·신호를 포함한 분석용 MCAP을 기존 원본 경로에 보낸다.
+관제 제어 서비스가 시청 세션과 카메라별 송출 권한을 관리한다. 시그널링을 켜면 브라우저가 ICE 후보를 포함한 SDP를 보내고 차량은 MQTT로 전달받은 일회용 ID로 Spring 서버에서 제안을 받아 응답한다. ICE는 직접 연결과 구성된 TURN 후보 중 연결 가능한 경로를 선택한다. 영상이 끊기면 새 PeerConnection으로 재협상한다.
+
+차량 전체 영상 예산은 기본 6 Mbps이고 개별 송출의 목표 상한은 2 Mbps다. 같은 카메라에 시청자를 추가할 때 다른 카메라의 송출까지 합산한 예상량이 예산을 넘으면 MediaMTX로 전환한다. 전환 중에도 예산을 나누며, 최소 비트레이트를 확보할 수 없으면 새 요청을 거절한다. 기존 관제자가 WHEP 영상의 첫 프레임을 확인할 때마다 해당 개별 송출을 해제한다. 마지막 시청자가 나갈 때까지 중계 경로를 유지한다.
+
+시청이 끝나면 송출을 정리하고, 시청 중에는 원본 업로드를 대기시켜 영상에 업링크를 우선 배정한다. 관제 화면은 표시 중인 프레임의 촬영 시각을 기준으로 가장 가까운 앞선 신호를 보여 준다. 같은 시간축으로 구간을 저장하면 차량이 선택 카메라 영상 또는 점군·신호를 포함한 분석용 MCAP을 기존 원본 경로에 보낸다.
 
 ```mermaid
 flowchart LR

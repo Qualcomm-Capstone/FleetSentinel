@@ -385,7 +385,7 @@ Kafka의 기본 텔레메트리 토픽은 `telemetry.records`, 파티션 키는 
 | 헤더 | 값과 의미 |
 |---|---|
 | `vehicle_id` | 인증 경로로 식별한 차량 |
-| `boot_id` | gRPC WAL의 세션 ID, MQTT bridge가 차량·원천 boot·stream으로 만든 UUIDv5, 또는 서버의 `clip-<작업 ULID>` |
+| `boot_id` | gRPC WAL의 세션 ID, Telemetry Ingestion Service가 차량·원천 boot·stream으로 만든 UUIDv5, 또는 서버의 `clip-<작업 ULID>` |
 | `seq` | 영속 수용 시 발급한 순번. MQTT는 stream별로 할당하며 서버 클립 참조는 `0` |
 | `kind` | `RECORD_KIND_SIGNAL`, `RECORD_KIND_PERCEPTION`, `RECORD_KIND_SEGMENT_REF` |
 | `payload_format` | `protobuf-v1`. Kafka value는 `kind`에 대응하는 단일 메시지의 직렬화 바이트 |
@@ -394,18 +394,18 @@ Kafka의 기본 텔레메트리 토픽은 `telemetry.records`, 파티션 키는 
 | `report_interval_ms` | MQTT 보고 간격. 최신성·미수신 기준 계산에 사용 |
 | `producer_origin` | 서버가 발행한 클립 참조에 `clip-upload` 표시 |
 
-플랫폼은 MQTT QoS 1에서 브로커의 PUBACK과 bridge의 application ACK를 구분한다.
+플랫폼은 MQTT QoS 1에서 브로커의 PUBACK과 수집 서비스의 application ACK를 구분한다.
 차량은 `fleet/v1/{vehicle_id}/up/{stream}`에 영속 outbox의 배치를 발행하고,
 `fleet/v1/{vehicle_id}/ack/{stream}`에서 application ACK를 받는다. 배치는 `FSMQ\x03` 접두사,
 32바이트 SHA-256 배치 ID, `MqttTelemetryBatch` 본문으로 구성한다. 배치 ID는 접두사와 본문의
 연결 바이트에 대해 계산한다. 배치에는 한 stream의 연속 시퀀스가 최대 128건, 프레임 전체는
 최대 64 KiB 들어간다. 재전송에는 SQLite에 저장한 동일 배치 바이트를 사용한다.
 
-Bridge는 배치 전체의 Kafka 쓰기가 성공하면 차량·원천 boot·stream·배치 ID·첫 순번·마지막 순번을
+수집 서비스는 배치 전체의 Kafka 쓰기가 성공하면 차량·원천 boot·stream·배치 ID·첫 순번·마지막 순번을
 JSON으로 돌려준다. 차량은 보관한 배치와 결과가 일치할 때 해당 outbox 범위만 삭제한다.
 이 확인의 범위는 Kafka까지다. gRPC `StreamTelemetry`의 누적 `ack_seq`도 Kafka 쓰기 확인을
 기준으로 그 순번까지 WAL을 커밋한다. [MQTT 배치 정의](../edge/fleetsentinel_ingest/mqtt_contract.py) ·
-[Bridge](../edge/fleetsentinel_ingest/mqtt_bridge.py) · [차량 SQLite](../edge/fleetsentinel_ingest/telemetry_store.py)
+[배치 전송과 저장 ACK](../backend/service-telemetry-ingestion/src/main/java/io/fleetsentinel/ingestion/BatchDelivery.java) · [차량 SQLite](../edge/fleetsentinel_ingest/telemetry_store.py)
 
 서버가 발행하는 클립의 본문과 헤더는 PostgreSQL outbox에 함께 저장한다. 참조가 재발행되면
 Flink는 인증된 발행 경로가 표시한 `producer_origin`·종류·boot·순번 조합을 확인한 뒤 센서

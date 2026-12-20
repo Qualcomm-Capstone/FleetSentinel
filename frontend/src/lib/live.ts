@@ -5,6 +5,8 @@ export interface LiveView {
   camera: string;
   stream?: string;
   whep_url?: string;
+  route?: "peer" | "mediamtx";
+  ice_servers?: RTCIceServer[];
   ended: string | null;
   expires_ms: number;
   first_frame_ms: number | null;
@@ -74,6 +76,7 @@ export interface FrameMeasurement {
   ageMs: number;
   gapMs: number;
   setupMs: Record<string, number>;
+  path?: "P2P" | "TURN" | "MediaMTX";
 }
 
 export class UnsupportedLiveCodec extends Error {}
@@ -85,6 +88,32 @@ export class LiveReceiver {
   private callbackId = 0;
   private controller = new AbortController();
   private token: string;
+  private path?: FrameMeasurement["path"];
+  private nextStats = 0;
+
+  private async updatePath(pc: RTCPeerConnection) {
+    // The connected event can precede a selected pair appearing in getStats.
+    const stats = await pc.getStats();
+    stats.forEach(stat => {
+      if (stat.type !== "transport" || !stat.selectedCandidatePairId) return;
+      const pair = stats.get(stat.selectedCandidatePairId);
+      if (!pair) return;
+      const local = stats.get(pair.localCandidateId);
+      const remote = stats.get(pair.remoteCandidateId);
+      if (local && remote) {
+        this.path = local.candidateType === "relay" || remote.candidateType === "relay" ? "TURN" : "P2P";
+      }
+    });
+  }
+
+  get route() { return this.view.route; }
+
+  attach(video: HTMLVideoElement) {
+    video.srcObject = this.video.srcObject;
+    this.video.srcObject = null;
+    this.video = video;
+    void video.play().catch(() => this.onState("화면을 눌러 재생하세요"));
+  }
 
   constructor(private video: HTMLVideoElement, private view: LiveView,
     private onFrame: (value: FrameMeasurement) => void,
@@ -95,11 +124,14 @@ export class LiveReceiver {
   }
 
   async start() {
-    if (!this.view.whep_url) return;
+    const direct = this.view.route === "peer";
+    const endpoint = direct ? `/api/live/views/${this.view.id}/offer` : this.view.whep_url;
+    if (!endpoint) return;
+    if (!direct) this.path = "MediaMTX";
     if (!RTCRtpReceiver.getCapabilities("video")?.codecs.some((c) => c.mimeType === "video/H264")) {
       throw new UnsupportedLiveCodec("이 브라우저는 H.264 라이브 영상을 지원하지 않습니다. Chrome에서 열어 주세요.");
     }
-    const pc = new RTCPeerConnection({ iceServers: [] });
+    const pc = new RTCPeerConnection({ iceServers: this.view.ice_servers ?? [] });
     const setupMs: Record<string, number> = { api: performance.now() - this.requestedAt };
     this.pc = pc;
     const transceiver = pc.addTransceiver("video", { direction: "recvonly" });
@@ -107,24 +139,27 @@ export class LiveReceiver {
     // This is a browser hint, not a guaranteed latency bound.
     if ("jitterBufferTarget" in transceiver.receiver) transceiver.receiver.jitterBufferTarget = 0;
     pc.ontrack = ({ track }) => {
+      if (this.stopped) return;
       this.video.srcObject = new MediaStream([track]);
       void this.video.play().catch(() => this.onState("화면을 눌러 재생하세요"));
     };
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === "connected") setupMs.connected = performance.now() - this.requestedAt;
+      if (pc.connectionState === "connected") {
+        setupMs.connected = performance.now() - this.requestedAt;
+      }
       if (!this.stopped && ["failed", "disconnected", "closed"].includes(pc.connectionState)) {
         this.onState("연결 끊김");
       }
     };
     await pc.setLocalDescription(await pc.createOffer());
     setupMs.offer = performance.now() - this.requestedAt;
-    if (pc.iceGatheringState !== "complete" && !pc.localDescription?.sdp.includes("a=candidate:")) {
+    if (pc.iceGatheringState !== "complete" && (direct || !pc.localDescription?.sdp.includes("a=candidate:"))) {
       await new Promise<void>((resolve) => {
-        // Local host candidates arrive before ICE's gathering-complete timeout.
-        // Wait for a candidate, not for every interface to finish probing.
-        const timer = window.setTimeout(resolve, 1000);
+        // Non-trickle peer SDP must include relay candidates even if a host
+        // candidate arrived first. WHEP keeps its fast local negotiation.
+        const timer = window.setTimeout(resolve, direct ? 5000 : 1000);
         pc.onicecandidate = (event) => {
-          if (event.candidate) { clearTimeout(timer); resolve(); }
+          if (!direct && event.candidate) { clearTimeout(timer); resolve(); }
         };
         pc.onicegatheringstatechange = () => {
           if (pc.iceGatheringState === "complete") { clearTimeout(timer); resolve(); }
@@ -134,23 +169,30 @@ export class LiveReceiver {
     setupMs.candidates = performance.now() - this.requestedAt;
     const until = performance.now() + 10_000;
     while (!this.stopped) {
-      const response = await fetch(this.view.whep_url, {
+      const response = await fetch(endpoint, {
         method: "POST", signal: this.controller.signal,
-        headers: { "Content-Type": "application/sdp", Authorization: `Bearer ${this.token}` },
-        body: pc.localDescription?.sdp,
+        headers: direct ? { "Content-Type": "application/json" }
+          : { "Content-Type": "application/sdp", Authorization: `Bearer ${this.token}` },
+        body: direct ? JSON.stringify({ stream: this.view.stream, sdp: pc.localDescription?.sdp }) : pc.localDescription?.sdp,
       });
       if (response.ok) {
         setupMs.answer = performance.now() - this.requestedAt;
-        const location = response.headers.get("Location");
-        if (!location) throw new Error("미디어 세션 주소가 없습니다");
-        const resource = new URL(location, this.view.whep_url);
-        if (resource.origin !== new URL(this.view.whep_url).origin) throw new Error("미디어 주소 불일치");
-        this.resource = resource.href;
+        if (!direct) {
+          const location = response.headers.get("Location");
+          if (!location) throw new Error("미디어 세션 주소가 없습니다");
+          const resource = new URL(location, endpoint);
+          if (resource.origin !== new URL(endpoint).origin) throw new Error("미디어 주소 불일치");
+          this.resource = resource.href;
+        }
         const canvas = document.createElement("canvas");
         let previous = 0;
         const callback: VideoFrameRequestCallback = (_callbackNow, metadata) => {
           const now = metadata.expectedDisplayTime;
           if (this.stopped) return;
+          if (direct && now >= this.nextStats) {
+            this.nextStats = now + 1000;
+            void this.updatePath(pc).catch(() => {});
+          }
           const timing = captureTiming(this.video, canvas);
           if (timing !== null) {
             const { captureUs, capturedWallUs } = timing;
@@ -159,7 +201,7 @@ export class LiveReceiver {
               // must not be applied to a timestamp produced by another host.
               // Cross-host measurements require synchronized vehicle/browser clocks.
               ageMs: performance.timeOrigin + now + (capturedWallUs === null ? this.clockOffsetMs : 0) - (capturedWallUs ?? captureUs) / 1000,
-              gapMs: previous ? now - previous : 0, setupMs });
+              gapMs: previous ? now - previous : 0, setupMs, path: this.path });
             previous = now;
           } else {
             this.onMissingTiming?.();
@@ -170,7 +212,7 @@ export class LiveReceiver {
         await pc.setRemoteDescription({ type: "answer", sdp: await response.text() });
         return;
       }
-      if (![404, 503].includes(response.status) || performance.now() >= until) {
+      if (direct || ![404, 503].includes(response.status) || performance.now() >= until) {
         throw new Error(`영상 연결 실패 (${response.status})`);
       }
       await new Promise((resolve) => setTimeout(resolve, 100));

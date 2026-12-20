@@ -97,7 +97,8 @@ def run(args, nusc, scene, can_api=None):
         if getattr(args, "live_media_url", None):
             from fleetsentinel_ingest.live_media import LiveEdge
             from fleetsentinel_ingest.raw_exports import RawExports
-            live = LiveEdge(store, args.live_media_url, transport=uploader.transport if uploader else None)
+            live = LiveEdge(store, args.live_media_url, signaling_url=getattr(args, "signaling_url", None),
+                            transport=uploader.transport if uploader else None)
             collector.live_edge = live
             live.start()
             stack.callback(live.close)
@@ -173,6 +174,7 @@ def main():
     parser.add_argument("--state-dir", type=Path, required=True)
     parser.add_argument("--policy", type=Path)
     parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--signaling-url", help="trusted Spring WebRTC signaling origin")
     parser.add_argument("--live-media-url", help="configured WHIP media origin; live starts only on operator demand")
     parser.add_argument("--exit-after-replay", action="store_true",
                         help="also stop a live-enabled vehicle service after EOF/drain; by default it serves saves until Ctrl-C")

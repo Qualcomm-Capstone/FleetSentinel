@@ -26,7 +26,11 @@ class SessionError(ValueError):
 
 
 class LiveSessions:
-    def __init__(self, path, *, clock_ms=None, cameras=CAMERAS):
+    def __init__(self, path, *, clock_ms=None, cameras=CAMERAS, direct=False,
+                 uplink_bps=6_000_000, stream_bps=2_000_000):
+        if not 100_000 <= stream_bps <= 2_000_000 or not 100_000 <= uplink_bps <= 6_000_000:
+            raise ValueError("unsupported live bitrate budget")
+        self.direct, self.uplink_bps, self.stream_bps = direct, uplink_bps, stream_bps
         self.clock = clock_ms or (lambda: time.time_ns() // 1_000_000)
         self.cameras = tuple(cameras)
         self.db = sqlite3.connect(path)
@@ -49,6 +53,10 @@ class LiveSessions:
                 self.db.execute("ALTER TABLE live_channels ADD COLUMN publish_token TEXT NOT NULL DEFAULT ''")
         columns = {r[1] for r in self.db.execute("PRAGMA table_info(live_viewers)")}
         with self.db:
+            if "relay" not in {r[1] for r in self.db.execute("PRAGMA table_info(live_channels)")}:
+                self.db.execute("ALTER TABLE live_channels ADD COLUMN relay INTEGER NOT NULL DEFAULT 1")
+            if "peer" not in columns:
+                self.db.execute("ALTER TABLE live_viewers ADD COLUMN peer TEXT")
             if "mutation_version" not in columns:
                 self.db.execute("ALTER TABLE live_viewers ADD COLUMN mutation_version INTEGER NOT NULL DEFAULT 0")
             if "first_frame_ms" not in columns:
@@ -74,11 +82,49 @@ class LiveSessions:
                 SELECT 1 FROM live_viewers v WHERE v.vehicle=live_channels.vehicle
                 AND v.camera=live_channels.camera AND v.ended IS NULL)""")
 
-    def _generation(self, vehicle, camera):
-        self.db.execute("INSERT OR IGNORE INTO live_channels VALUES (?,?,?,?)",
-                        (vehicle, camera, secrets.token_hex(16), secrets.token_hex(24)))
-        return self.db.execute("SELECT generation FROM live_channels WHERE vehicle=? AND camera=?",
-                               (vehicle, camera)).fetchone()[0]
+    def _ensure_channel(self, vehicle, camera):
+        self.db.execute("INSERT OR IGNORE INTO live_channels (vehicle,camera,generation,publish_token,relay) VALUES (?,?,?,?,?)",
+                        (vehicle, camera, secrets.token_hex(16), secrets.token_hex(24), int(not self.direct)))
+
+    def _admit(self, vehicle, camera):
+        self._ensure_channel(vehicle, camera)
+        if not self.direct:
+            return
+        # Reserve the target rate for each pending viewer too. Count existing
+        # direct peers during handover until their own WHEP frame arrives.
+        groups = self.db.execute("""SELECT c.camera,c.relay,COUNT(*) AS viewers,COUNT(v.peer) AS peers
+            FROM live_channels c JOIN live_viewers v USING(vehicle,camera)
+            WHERE c.vehicle=? AND v.ended IS NULL GROUP BY c.camera""", (vehicle,)).fetchall()
+        outputs = sum(1 + g["peers"] if g["relay"] else g["viewers"] for g in groups)
+        target = next(g for g in groups if g["camera"] == camera)
+        if not target["relay"] and target["viewers"] > 1 and outputs * self.stream_bps > self.uplink_bps:
+            self.db.execute("UPDATE live_channels SET relay=1 WHERE vehicle=? AND camera=?", (vehicle, camera))
+        # One encoder for the new relay replaces the would-be new peer. Reduce
+        # rates during overlap. Reject atomically if even minimum rates do not fit.
+        if outputs * 100_000 > self.uplink_bps:
+            raise SessionError("insufficient uplink for a new stream")
+
+    def negotiate(self, sid, stream):
+        view = self.get(sid)
+        if view.get("stream") != stream or view.get("route") != "peer":
+            raise SessionError("stale peer negotiation")
+        peer = secrets.token_hex(24)
+        with self.db:
+            self.db.execute("UPDATE live_viewers SET peer=? WHERE id=?", (peer, sid))
+        return peer
+
+    def owns_exchange(self, sid, peer):
+        self.expire()
+        return self.db.execute("SELECT 1 FROM live_viewers WHERE id=? AND peer=? AND ended IS NULL",
+                               (sid, peer)).fetchone() is not None
+
+    def switched_to_relay(self, sid, stream):
+        view = self.get(sid)
+        if view.get("stream") != stream or view.get("route") != "mediamtx":
+            return False
+        with self.db:
+            return bool(self.db.execute("UPDATE live_viewers SET peer=NULL WHERE id=? AND peer IS NOT NULL",
+                                        (sid,)).rowcount)
 
     def start(self, vehicle, camera="CAM_FRONT"):
         identity(vehicle)
@@ -90,7 +136,7 @@ class LiveSessions:
                 (id,vehicle,camera,started_ms,expires_ms,present_until_ms,ended,first_frame_ms,connect_until_ms)
                 VALUES (?,?,?,?,?,?,NULL,NULL,?)""",
                             (sid, vehicle, camera, now, now + VIEW_MS, now + PRESENCE_MS, now + CONNECT_MS))
-            self._generation(vehicle, camera)
+            self._admit(vehicle, camera)
         return self.get(sid)
 
     def get(self, sid):
@@ -99,10 +145,12 @@ class LiveSessions:
         if row is None:
             raise SessionError("unknown viewer session")
         result = dict(row)
+        result.pop("peer")
         result["server_ms"] = self.clock()
         if row["ended"] is None:
-            generation = self.db.execute("SELECT generation FROM live_channels WHERE vehicle=? AND camera=?",
-                                         (row["vehicle"], row["camera"])).fetchone()[0]
+            generation, relay = self.db.execute("SELECT generation,relay FROM live_channels WHERE vehicle=? AND camera=?",
+                                                (row["vehicle"], row["camera"])).fetchone()
+            result["route"] = "mediamtx" if relay or not self.direct else "peer"
             result["stream"] = f"live/{row['vehicle']}/{row['camera']}/{generation}"
         return result
 
@@ -126,7 +174,9 @@ class LiveSessions:
             self.db.execute("UPDATE live_viewers SET camera=?,present_until_ms=?,expires_ms=?,first_frame_ms=?,connect_until_ms=? WHERE id=?",
                             (camera, now + PRESENCE_MS, now + VIEW_MS if renew else current["expires_ms"], first,
                              now + CONNECT_MS if switched else current["connect_until_ms"], sid))
-            self._generation(current["vehicle"], camera)
+            if switched:
+                self.db.execute("UPDATE live_viewers SET peer=NULL WHERE id=?", (sid,))
+                self._admit(current["vehicle"], camera)
         return self.get(sid)
 
     def stop(self, sid):
@@ -139,7 +189,7 @@ class LiveSessions:
         return [row[0] for row in self.db.execute("SELECT DISTINCT vehicle FROM live_viewers")]
 
     def desired(self, vehicle):
-        """One publisher per camera; ending one viewer cannot revoke another."""
+        """Group demand by camera while preserving independent viewer leases."""
         self.expire()
         return [dict(camera=r["camera"], stream=f"live/{vehicle}/{r['camera']}/{r['generation']}",
                      viewers=r["viewers"])
@@ -156,16 +206,22 @@ class LiveSessions:
         """
         channels = self.desired(vehicle)
         for channel in channels:
-            channel["publish_token"] = self.db.execute(
-                "SELECT publish_token FROM live_channels WHERE vehicle=? AND camera=?",
-                (vehicle, channel["camera"])).fetchone()[0]
+            key = (vehicle, channel["camera"])
+            token, relay = self.db.execute(
+                "SELECT publish_token,relay FROM live_channels WHERE vehicle=? AND camera=?", key).fetchone()
+            channel["publish_token"] = token
+            if self.direct:
+                channel["media"] = bool(relay)
+                channel["peers"] = [row[0] for row in self.db.execute(
+                    "SELECT peer FROM live_viewers WHERE vehicle=? AND camera=? AND ended IS NULL AND peer IS NOT NULL", key)]
         now = self.clock()
         with self.db:
             self.db.execute("INSERT INTO live_versions VALUES (?,1) ON CONFLICT(vehicle) "
                             "DO UPDATE SET version=version+1", (vehicle,))
             version = self.db.execute("SELECT version FROM live_versions WHERE vehicle=?", (vehicle,)).fetchone()[0]
         return dict(type="live_sync", command_id=secrets.token_hex(16), vehicle_id=vehicle,
-                    version=version, expires_at_ms=now + EDGE_LEASE_MS, channels=channels)
+                    version=version, expires_at_ms=now + EDGE_LEASE_MS, channels=channels,
+                    uplink_bps=self.uplink_bps, stream_bps=self.stream_bps)
 
     def authorize_media(self, action, stream, token):
         self.expire()
@@ -174,13 +230,13 @@ class LiveSessions:
         if action == "read":
             try:
                 viewer = self.get(token)
-                return viewer.get("stream") == stream and viewer["ended"] is None
+                return viewer.get("stream") == stream and viewer.get("route") == "mediamtx"
             except SessionError:
                 return False
         if action == "publish":
             for row in self.db.execute("SELECT * FROM live_channels"):
                 expected = f"live/{row['vehicle']}/{row['camera']}/{row['generation']}"
-                if expected == stream and hmac.compare_digest(row["publish_token"], token):
+                if (row["relay"] or not self.direct) and expected == stream and hmac.compare_digest(row["publish_token"], token):
                     return True
         return False
 
@@ -194,10 +250,22 @@ def validate_live_command(command, cameras=CAMERAS):
     channels = command.get("channels")
     if not isinstance(channels, list) or len(channels) > len(cameras):
         raise ValueError("invalid live channels")
-    seen = set()
+    seen, peer_ids = set(), set()
+    for name, limit in (("uplink_bps", 6_000_000), ("stream_bps", 2_000_000)):
+        value = command.get(name, limit)
+        if type(value) is not int or not 100_000 <= value <= limit:
+            raise ValueError("invalid bitrate budget")
     for channel in channels:
         if not isinstance(channel, dict) or channel.get("camera") not in cameras:
             raise ValueError("unknown live camera")
+        peers = channel.get("peers", [])
+        if not isinstance(peers, list) or type(channel.get("media", True)) is not bool:
+            raise ValueError("invalid publisher targets")
+        for peer in peers:
+            if (not isinstance(peer, str) or len(peer) != 48 or peer in peer_ids
+                    or any(c not in "0123456789abcdef" for c in peer)):
+                raise ValueError("invalid negotiation capability")
+            peer_ids.add(peer)
         camera = channel["camera"]
         token = channel.get("publish_token", "")
         if not isinstance(token, str) or len(token) != 48 or any(c not in "0123456789abcdef" for c in token):

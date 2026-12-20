@@ -23,7 +23,8 @@ import uuid
 from aiohttp import ClientSession, web
 from fleetsentinel_ingest.live_control import LIVE_TOPICS, LiveControl
 from tests.spring_ingestion import ingestion
-from tests.test_mqtt_integration import ROOT, broker, kafka, connect, run
+from tests.live_services import signaling, start_media_ui, start_turn
+from tests.test_mqtt_integration import ROOT, broker, kafka, connect
 from tests.webots_raw_pipeline_support import clip_services, port
 
 
@@ -84,7 +85,11 @@ async def main():
         resources.enter_context(ingestion(mqtt, bootstrap, work))
         operator = connect(mqtt, 'command-service', LIVE_TOPICS)
         resources.callback(operator.close)
-        control = LiveControl(work / 'control.sqlite', operator, media_url, media_api_url=f'http://127.0.0.1:{api_port}')
+        ice = (dict(stun=os.getenv("STUN_URL"), turn=os.getenv("TURN_URL"), turn_secret=os.getenv("TURN_SHARED_SECRET"))
+               if os.getenv("TURN_URL") else start_turn(resources, ident))
+        signal_service = resources.enter_context(signaling(work, **ice))
+        control = LiveControl(work / 'control.sqlite', operator, media_url, media_api_url=f'http://127.0.0.1:{api_port}',
+                              signaling=signal_service, uplink_bps=int(os.getenv("LIVE_UPLINK_BPS", "6000000")))
         app = control.app()
 
         async def home(request):
@@ -123,44 +128,7 @@ async def main():
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
         await web.TCPSite(runner, '127.0.0.1', control_port).start()
-        config = work / 'media.yml'
-        config.write_text(f'''logLevel: warn
-api: yes
-apiAddress: :9997
-authMethod: http
-authHTTPAddress: http://host.docker.internal:{control_port}/internal/live/media-auth
-authHTTPExclude:
-  - action: api
-webrtcAddress: :8889
-webrtcLocalUDPAddress: :{udp_port}
-webrtcLocalTCPAddress: :{udp_port}
-webrtcIPsFromInterfaces: no
-webrtcAdditionalHosts: [127.0.0.1]
-webrtcAllowOrigins: [{ui_url}]
-rtsp: no
-rtmp: no
-hls: no
-srt: no
-paths:
-  all_others:
-    overridePublisher: no
-''')
-        container = 'fleet-live-demo-' + ident
-        run('docker', 'run', '-d', '--rm', '--name', container, '--memory', '256m',
-            '-p', f'127.0.0.1:{media_port}:8889', '-p', f'127.0.0.1:{api_port}:9997',
-            '-p', f'127.0.0.1:{udp_port}:{udp_port}/udp', '-p', f'127.0.0.1:{udp_port}:{udp_port}/tcp',
-            '-v', f'{config}:/mediamtx.yml:ro', 'bluenviron/mediamtx:1.15.4')
-        resources.callback(lambda: run('docker', 'stop', '--time', '2', container))
-        log = resources.enter_context((work / 'vite.log').open('w'))
-        vite = subprocess.Popen([args.node, str(ROOT / 'frontend/node_modules/vite/bin/vite.js'), '--host', '127.0.0.1', '--port', str(ui_port), '--strictPort'], cwd=ROOT / 'frontend', stdout=log, stderr=subprocess.STDOUT, env={**os.environ, 'VITE_LIVE_API':f'http://127.0.0.1:{control_port}'})
-        def close_vite():
-            vite.terminate()
-            try:
-                vite.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                vite.kill()
-                vite.wait(timeout=5)
-        resources.callback(close_vite)
+        container = start_media_ui(resources, work, args.node, ident, control_port, media_port, api_port, udp_port, ui_port)
 
         def produce():
             process = output = None
@@ -177,7 +145,7 @@ paths:
                         command = [sys.executable, str(ROOT / 'exploration/scripts/webots_ingest.py'),
                             '--state-dir', str(run_dir), '--profile', 'nuscenes', '--timing', 'simulation',
                             '--pki', str(mqtt[1]), '--port', str(mqtt[0]), '--vehicle', 'vehicle-1',
-                            '--media-url', media_url, '--object-ca', str(services.pki / 'ca/ca.crt'),
+                            '--media-url', media_url, '--signaling-url', signal_service.url, '--object-ca', str(services.pki / 'ca/ca.crt'),
                             '--post-capture-seconds', '30', '--drain-timeout', '120']
                         process = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT,
                                                    start_new_session=True)
