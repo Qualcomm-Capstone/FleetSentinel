@@ -1,8 +1,8 @@
 """Small, source-timestamped signal subset for incident MCAPs."""
 from google.protobuf.descriptor_pb2 import FileDescriptorSet
 
-from .proto import ingest_pb2
-from .telemetry_codec import MESSAGE_TYPES, encode_signal, protobuf_bytes
+from fleetsentinel_ingest.proto import ingest_pb2
+from fleetsentinel_ingest.telemetry_codec import MESSAGE_TYPES, encode_signal, protobuf_bytes
 
 _DESCRIPTOR_SET = FileDescriptorSet()
 ingest_pb2.DESCRIPTOR.CopyToProto(_DESCRIPTOR_SET.file.add())

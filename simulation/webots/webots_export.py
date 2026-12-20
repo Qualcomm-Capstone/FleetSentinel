@@ -269,7 +269,7 @@ def _build(paths, root, result, version):
             removed += count
         else:
             if channel.message_encoding == "application/x-fleetsentinel-bgra-lz4":
-                from fleetsentinel_ingest.raw_camera import unpack
+                from fleetsentinel_ingest.clips.camera import unpack
                 image = unpack(data).image()
                 output = io.BytesIO()
                 image.save(output, format="PNG")

@@ -8,9 +8,9 @@ from google.protobuf.descriptor_pb2 import FileDescriptorSet
 from google.protobuf.descriptor_pool import DescriptorPool
 from google.protobuf.message_factory import GetMessageClass
 
-from fleetsentinel_ingest.raw_exports import RawExports
-from fleetsentinel_ingest.raw_recorder import RawRecorder
-from fleetsentinel_ingest.raw_store import RawStore
+from fleetsentinel_ingest.clips.exports import RawExports
+from fleetsentinel_ingest.clips.recorder import RawRecorder
+from fleetsentinel_ingest.clips.store import RawStore
 from fleetsentinel_ingest.telemetry_store import TelemetryStore
 from fleetsentinel_ingest.collection_policy import Collector, Policy
 

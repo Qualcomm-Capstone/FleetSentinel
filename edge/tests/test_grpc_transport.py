@@ -11,14 +11,14 @@ import pytest
 from types import SimpleNamespace
 
 from edge.tests.telemetry_fixtures import signal_payload
-from fleetsentinel_ingest.grpc_transport import (
+from fleetsentinel_ingest.legacy.grpc_transport import (
     KIND_PERCEPTION,
     _KIND_TO_WIRE,
     GrpcTransport,
 )
 from fleetsentinel_ingest.proto import ingest_pb2
 from fleetsentinel_ingest.telemetry_codec import local_bytes
-from fleetsentinel_ingest.wal import KIND_SEGMENT_REF, KIND_SIGNAL
+from fleetsentinel_ingest.legacy.wal import KIND_SEGMENT_REF, KIND_SIGNAL
 
 
 def test_wal_kinds_map_to_the_expected_wire_types():

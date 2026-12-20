@@ -76,7 +76,7 @@ def test_individual_scene_switches_to_live_on_real_operator_command(broker, tmp_
     import queue
     import time
     from fleetsentinel_ingest.mqtt_contract import canonical
-    from fleetsentinel_ingest.mqtt_runtime import EdgeRuntime
+    from fleetsentinel_ingest.agent.pipeline import EdgeRuntime
     from fleetsentinel_ingest.transmission import RawTransmissionScheduler
     from edge.tests.test_mqtt_integration import until
     from simulation.tests.test_nuscenes_stream import Dataset, setup_player

@@ -15,7 +15,6 @@ import logging
 import math
 import os
 from pathlib import Path
-import queue
 import sys
 import time
 
@@ -26,28 +25,16 @@ if __name__ == "__main__":
 REPO = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(REPO), str(REPO / "edge")]
 
-from fleetsentinel_ingest.collection_policy import Collector, Policy
-from simulation.fleet_replay import drained
-from fleetsentinel_ingest.mqtt_runtime import Connection, EdgeRuntime
+from fleetsentinel_ingest.agent.application import EdgeAgent
+from fleetsentinel_ingest.agent.config import AgentConfig, MqttSettings, LiveSettings, RawSettings
+from fleetsentinel_ingest.collection_policy import Policy
 from simulation.nuscenes.nuscenes_player import iter_scene_events, open_sensor_files, scene_calibration
 from simulation.nuscenes.nuscenes_runtime import SceneReplay
-from fleetsentinel_ingest.raw_recorder import RawRecorder
-from fleetsentinel_ingest.raw_store import RawStore
-from fleetsentinel_ingest.telemetry_store import TelemetryStore
+from fleetsentinel_ingest.clips.recorder import RawRecorder
 from fleetsentinel_ingest.transmission import RawTransmissionScheduler
 
 
 POLL_US = 5_000
-
-
-class OfflineConnection:
-    online = False
-
-    def drain(self, callback):
-        pass
-
-    def publish(self, topic, payload):
-        raise ConnectionError("offline recording")
 
 
 def seconds(value):
@@ -55,6 +42,31 @@ def seconds(value):
     if not math.isfinite(number) or number < 0:
         raise argparse.ArgumentTypeError("must be finite and nonnegative")
     return number
+
+
+def agent_config(args):
+    policy = (
+        Policy(**json.loads(args.policy.read_text()))
+        if args.policy
+        else Policy(channels=("*",), channel_intervals_ms={"raw": 10_000})
+    )
+    mqtt = None if args.offline else MqttSettings(args.host, args.port, args.ca, args.cert, args.key)
+    media_url = getattr(args, "live_media_url", None)
+    return AgentConfig(
+        args.vehicle,
+        args.state_dir / "edge.sqlite",
+        policy,
+        mqtt,
+        raw=RawSettings(
+            args.state_dir / "raw",
+            max_bytes=args.raw_max_bytes,
+            incident_max_bytes=getattr(args, "raw_incident_max_bytes", None),
+            retention_us=int(args.raw_retention_seconds * 1_000_000),
+            object_ca=getattr(args, "object_ca", None),
+            rate_bytes=args.raw_rate_mib * 1024**2 if mqtt else None,
+        ),
+        live=LiveSettings(media_url, getattr(args, "signaling_url", None)) if media_url else None,
+    )
 
 
 def run(args, nusc, scene, can_api=None):
@@ -66,76 +78,69 @@ def run(args, nusc, scene, can_api=None):
     with ExitStack() as stack:
         lock = stack.enter_context((args.state_dir / "replay.lock").open("a"))
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        store = stack.enter_context(TelemetryStore(args.state_dir / "edge.sqlite", args.vehicle))
-        raw = RawStore(store, args.state_dir / "raw", max_bytes=args.raw_max_bytes,
-                       incident_max_bytes=getattr(args, "raw_incident_max_bytes", None) if getattr(args, "raw_incident_max_bytes", None) is not None else "auto",
-                       retention_us=int(args.raw_retention_seconds * 1000000))
-        # Old continuous-upload experiments must not silently upload their backlog
-        # when reopened under the selective business policy.
-        if store.db.execute("SELECT 1 FROM raw_selections s WHERE request_id='continuous' AND pinned=1 "
-                            "AND NOT EXISTS(SELECT 1 FROM raw_requests r WHERE r.id=s.request_id) LIMIT 1").fetchone():
-            raise ValueError("state contains legacy continuous raw uploads; use a new --state-dir")
-        initial = Policy(**json.loads(args.policy.read_text())) if args.policy else Policy(channels=("*",), channel_intervals_ms={"raw": 10_000})
-        collector = Collector(store, initial, raw_store=raw)
-        connection = OfflineConnection()
-        uploader = None
-        if not args.offline:
-            from fleetsentinel_ingest.clip_upload import ClipUploader
-            from fleetsentinel_ingest.clip_mqtt import MqttClipTransport
-            connection = Connection(args.vehicle, args.host, args.port, args.ca, args.cert, args.key,
-                                    [f"fleet/v1/{args.vehicle}/ack/+", f"fleet/v1/{args.vehicle}/command",
-                                     f"fleet/v1/{args.vehicle}/clip/response"])
-            stack.callback(connection.close)
-            uploader = ClipUploader(store, raw, MqttClipTransport(connection, args.vehicle, object_ca=args.object_ca,
-                                                                    rate_bytes=args.raw_rate_mib * 1024 ** 2))
-            collector.clip_uploader = uploader
-            connection.start()
-            uploader.start()
-            stack.callback(uploader.close)
-        runtime = EdgeRuntime(collector, connection, queue.Queue(maxsize=128))
-        live = None
-        exports = None
-        if getattr(args, "live_media_url", None):
-            from fleetsentinel_ingest.live_media import LiveEdge
-            from fleetsentinel_ingest.raw_exports import RawExports
-            live = LiveEdge(store, args.live_media_url, publish=connection.publish,
-                            signaling_url=getattr(args, "signaling_url", None),
-                            transport=uploader.transport if uploader else None)
-            collector.live_edge = live
-            live.start()
-            stack.callback(live.close)
-            exports = RawExports(raw, source_context={"source": "nuscenes_replay", "perception_source": "dataset_annotations"})
-            collector.raw_exports = exports
-            exports.start()
-            stack.callback(exports.close)
-        recorder = RawRecorder(raw, scene_id=scene["token"], calibration=scene_calibration(nusc, scene),
-                               rotation_us=10_000_000)
+        agent = stack.enter_context(
+            EdgeAgent.open(
+                agent_config(args),
+                source_context={"source": "nuscenes_replay", "perception_source": "dataset_annotations"},
+            )
+        )
+        store, raw, collector = agent.store, agent.raw, agent.collector
+        live = agent.live
+        recorder = RawRecorder(
+            raw, scene_id=scene["token"], calibration=scene_calibration(nusc, scene), rotation_us=10_000_000
+        )
         stack.callback(recorder.close)
         raw_sender = RawTransmissionScheduler(collector, recorder, min_segment_ms=args.raw_min_segment_ms)
-        player = SceneReplay(iter_scene_events(nusc, scene, args.vehicle, can_api), collector, recorder,
-                             source_id=f"{args.version}:{scene['token']}", dataroot=args.dataroot,
-                             epoch_us=time.time_ns() // 1000, monotonic_us=time.monotonic_ns() // 1000,
-                             live_edge=live, read_raw=stack.enter_context(open_sensor_files(args.dataroot)))
+        player = SceneReplay(
+            iter_scene_events(nusc, scene, args.vehicle, can_api),
+            collector,
+            recorder,
+            source_id=f"{args.version}:{scene['token']}",
+            dataroot=args.dataroot,
+            epoch_us=time.time_ns() // 1000,
+            monotonic_us=time.monotonic_ns() // 1000,
+            live_edge=live,
+            read_raw=stack.enter_context(open_sensor_files(args.dataroot)),
+        )
         if live is not None and player.done:
             live.end_source()
-        print(json.dumps({"scene": scene["name"], "offline": args.offline,
-                          "raw_upload_policy": "anomaly_or_clip_request",
-                          "raw_retention_seconds": args.raw_retention_seconds,
-                          "policy": asdict(collector.policy), "resumed_after": player.state["cursor"]}), flush=True)
+        print(
+            json.dumps(
+                {
+                    "scene": scene["name"],
+                    "offline": args.offline,
+                    "raw_upload_policy": "anomaly_or_clip_request",
+                    "raw_retention_seconds": args.raw_retention_seconds,
+                    "policy": asdict(collector.policy),
+                    "resumed_after": player.state["cursor"],
+                }
+            ),
+            flush=True,
+        )
         began = time.monotonic()
         deadline = None
         next_report = 0
         while True:
             wall = time.time_ns() // 1_000_000
             mono = time.monotonic_ns() // 1000
-            runtime.tick(wall, mono // 1000)
+            agent.tick(wall, mono // 1000)
             player.tick(wall, mono)
             raw_sender.tick(wall)
             if time.monotonic() >= next_report:
-                print(json.dumps(dict(admitted=player.counts, source_complete=player.done,
-                                      blocked=player.blocked, scheduled=store.scheduled(),
-                                      max_lag_ms=player.max_lag_us / 1000,
-                                      pending_ack=store.pending(), raw=raw.diagnostics())), flush=True)
+                print(
+                    json.dumps(
+                        dict(
+                            admitted=player.counts,
+                            source_complete=player.done,
+                            blocked=player.blocked,
+                            scheduled=store.scheduled(),
+                            max_lag_ms=player.max_lag_us / 1000,
+                            pending_ack=store.pending(),
+                            raw=raw.diagnostics(),
+                        )
+                    ),
+                    flush=True,
+                )
                 next_report = time.monotonic() + 5
             if player.done:
                 # A live-enabled replay also represents the parked vehicle
@@ -150,8 +155,7 @@ def run(args, nusc, scene, can_api=None):
                 # Keep command/status processing alive briefly after EOF so the
                 # console sees source-ended and pending exports can be sealed.
                 ended_notice_sent = live is None or time.monotonic() >= deadline - args.drain_timeout + 6
-                if (args.offline or (ended_notice_sent and drained(runtime) and not raw.pending_files()
-                                    and (exports is None or not exports.pending()))):
+                if args.offline or (ended_notice_sent and agent.drained()):
                     break
                 if time.monotonic() >= deadline:
                     break
@@ -159,11 +163,22 @@ def run(args, nusc, scene, can_api=None):
             # ticks only when an input has already missed an entire interval.
             if not player.has_due_input(time.monotonic_ns() // 1000 - POLL_US):
                 time.sleep(POLL_US / 1_000_000)
-        uploaded = drained(runtime) and not raw.pending_files() and (exports is None or not exports.pending())
-        print(json.dumps(dict(capture_complete=player.done, upload_complete=uploaded,
-                              admitted=player.counts, scheduled=store.scheduled(),
-                              max_lag_ms=player.max_lag_us / 1000, elapsed_s=time.monotonic() - began,
-                              pending_ack=store.pending(), raw=raw.diagnostics())), flush=True)
+        uploaded = agent.drained()
+        print(
+            json.dumps(
+                dict(
+                    capture_complete=player.done,
+                    upload_complete=uploaded,
+                    admitted=player.counts,
+                    scheduled=store.scheduled(),
+                    max_lag_ms=player.max_lag_us / 1000,
+                    elapsed_s=time.monotonic() - began,
+                    pending_ack=store.pending(),
+                    raw=raw.diagnostics(),
+                )
+            ),
+            flush=True,
+        )
         return 0 if player.done and (args.offline or uploaded) else 2
 
 
@@ -177,21 +192,37 @@ def main():
     parser.add_argument("--policy", type=Path)
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--signaling-url", help="trusted Spring WebRTC signaling origin")
-    parser.add_argument("--live-media-url", help="configured WHIP media origin; live starts only on operator demand")
-    parser.add_argument("--exit-after-replay", action="store_true",
-                        help="also stop a live-enabled vehicle service after EOF/drain; by default it serves saves until Ctrl-C")
+    parser.add_argument(
+        "--live-media-url", help="configured WHIP media origin; live starts only on operator demand"
+    )
+    parser.add_argument(
+        "--exit-after-replay",
+        action="store_true",
+        help="also stop a live-enabled vehicle service after EOF/drain; by default it serves saves until Ctrl-C",
+    )
     parser.add_argument("--host", default="localhost")
     parser.add_argument("--port", type=int, default=8883)
     for flag in ("ca", "cert", "key", "object-ca"):
         parser.add_argument(f"--{flag}", type=Path)
     parser.add_argument("--raw-rate-mib", type=int, default=4, help="HTTPS upload bandwidth cap in MiB/s")
-    parser.add_argument("--raw-min-segment-ms", type=int, default=1000,
-                        help="minimum raw object window in live mode; per-frame fsync is unchanged")
-    parser.add_argument("--raw-max-bytes", type=int, default=2 * 1024 ** 3)
-    parser.add_argument("--raw-incident-max-bytes", type=int,
-                        help="protected incident and export budget; default half the raw budget on first startup, persisted thereafter")
-    parser.add_argument("--raw-retention-seconds", type=seconds, default=3600,
-                        help="local raw retention time; only requested/incident files are pinned for upload")
+    parser.add_argument(
+        "--raw-min-segment-ms",
+        type=int,
+        default=1000,
+        help="minimum raw object window in live mode; per-frame fsync is unchanged",
+    )
+    parser.add_argument("--raw-max-bytes", type=int, default=2 * 1024**3)
+    parser.add_argument(
+        "--raw-incident-max-bytes",
+        type=int,
+        help="protected incident and export budget; default half the raw budget on first startup, persisted thereafter",
+    )
+    parser.add_argument(
+        "--raw-retention-seconds",
+        type=seconds,
+        default=3600,
+        help="local raw retention time; only requested/incident files are pinned for upload",
+    )
     parser.add_argument("--drain-timeout", type=seconds, default=30)
     args = parser.parse_args()
     if args.raw_rate_mib <= 0:
@@ -203,6 +234,7 @@ def main():
     logging.basicConfig(level=logging.INFO)
     from nuscenes.nuscenes import NuScenes
     from nuscenes.can_bus.can_bus_api import NuScenesCanBus
+
     nusc = NuScenes(version=args.version, dataroot=str(args.dataroot), verbose=False)
     scene = next((s for s in nusc.scene if s["name"] == args.scene), None)
     if scene is None:

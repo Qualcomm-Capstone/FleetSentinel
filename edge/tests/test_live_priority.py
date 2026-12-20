@@ -1,6 +1,6 @@
 import threading
 
-from fleetsentinel_ingest.clip_upload import ObjectTransport, UploadYielded
+from fleetsentinel_ingest.clips.upload import ObjectTransport, UploadYielded
 from edge.tests.test_clip_upload import setup, uploader
 
 
@@ -43,3 +43,32 @@ def test_starting_live_interrupts_blocking_socket_only_once():
     assert connection.sock.shutdowns == connection.closed == 1
     transport.set_live_priority(False)
     assert not transport.live_priority.is_set()
+
+
+def test_shutdown_interrupts_slow_part_without_reconnecting(monkeypatch):
+    from unittest.mock import Mock
+    import pytest
+
+    sending = threading.Event()
+    connection = Mock(sock=None)
+    connection.endheaders.side_effect = sending.set
+    monkeypatch.setattr("http.client.HTTPSConnection", lambda *args, **kwargs: connection)
+    transport = ObjectTransport(rate_bytes=1)
+    url = "https://example.org/part"
+    interrupted = threading.Event()
+
+    def send():
+        try:
+            transport.put(url, bytes(60))
+        except UploadYielded:
+            interrupted.set()
+
+    worker = threading.Thread(target=send, daemon=True)
+    worker.start()
+    assert sending.wait(1)
+    transport.close()
+    worker.join(1)
+    assert interrupted.is_set()
+    connection.send.assert_not_called()
+    with pytest.raises(UploadYielded):
+        transport.put(url, bytes(1))

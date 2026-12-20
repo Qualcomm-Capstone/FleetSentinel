@@ -7,9 +7,9 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "edge"))
 from aiohttp import web
-from fleetsentinel_ingest.live_control import LIVE_TOPICS, LiveControl
+from fleetsentinel_ingest.control.live import LIVE_TOPICS, LiveControl
 from fleetsentinel_ingest.mqtt_runtime import Connection
-from fleetsentinel_ingest.live_signaling import Signaling
+from fleetsentinel_ingest.live.signaling import Signaling
 
 
 def main():

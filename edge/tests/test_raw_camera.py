@@ -1,7 +1,7 @@
 import struct
 import numpy as np
 import pytest
-from fleetsentinel_ingest.raw_camera import RawCameraFrame, unpack
+from fleetsentinel_ingest.clips.camera import RawCameraFrame, unpack
 
 
 def test_lossless_camera_roundtrip_keeps_all_channels_and_owns_buffer():

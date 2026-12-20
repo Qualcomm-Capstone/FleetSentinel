@@ -7,8 +7,8 @@
 import sys
 from pathlib import Path
 
-from fleetsentinel_ingest.shipping import LoopbackGateway, WalShipper  # noqa: E402
-from fleetsentinel_ingest.wal import Wal  # noqa: E402
+from fleetsentinel_ingest.legacy.shipping import LoopbackGateway, WalShipper  # noqa: E402
+from fleetsentinel_ingest.legacy.wal import Wal  # noqa: E402
 
 PAYLOAD_FILLER = b"x" * 320
 

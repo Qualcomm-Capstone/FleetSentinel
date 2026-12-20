@@ -1,6 +1,5 @@
 """Fleet timing, identity isolation, admission pressure, and application ACKs."""
 import importlib.util
-import json
 from pathlib import Path
 import queue
 from types import SimpleNamespace
@@ -8,9 +7,9 @@ from types import SimpleNamespace
 import pytest
 
 from fleetsentinel_ingest.collection_policy import Collector, Policy
-from simulation.fleet_replay import Assignment, ReplayFeed, assign_vehicles, drained
+from simulation.fleet_replay import Assignment, ReplayFeed, assign_vehicles
 from fleetsentinel_ingest.mqtt_contract import Batch, ack_for, canonical
-from fleetsentinel_ingest.mqtt_runtime import EdgeRuntime
+from fleetsentinel_ingest.agent.pipeline import EdgeRuntime
 from fleetsentinel_ingest.telemetry_store import TelemetryStore
 
 
@@ -45,9 +44,9 @@ def test_offset_clock_translation_preserves_native_cross_channel_spacing():
     feed.fill(504)
     assert samples.empty()
     feed.fill(505)
-    first = json.loads(samples.get_nowait())
+    first = samples.get_nowait()
     feed.fill(508)
-    second = json.loads(samples.get_nowait())
+    second = samples.get_nowait()
     assert first["sensor_time"] == first["log_time"] == 1_000_005
     assert second["sensor_time"] - first["sensor_time"] == 3
     assert first["channel"] == "ms_imu" and second["channel"] == "pose"
@@ -70,7 +69,7 @@ def test_bounded_feeder_retains_unaccepted_source_and_reports_lag():
     samples.get_nowait()
     feed.fill(200)
     assert feed.done and feed.enqueued == 2
-    assert json.loads(samples.get_nowait())["sensor_time"] == 110
+    assert samples.get_nowait()["sensor_time"] == 110
     assert feed.max_lag_us == 190
 
 
@@ -102,7 +101,7 @@ def test_fleet_uses_real_outbox_and_only_application_ack_drains_each_vehicle(tmp
             feed = ReplayFeed([signal(100)], runtime.samples, offset_us=0, epoch_us=1000000, start_us=0)
             feed.fill(0)
             runtime.tick(1000, 1000)
-            assert feed.done and not drained(runtime)
+            assert feed.done and not runtime.drained()
             assert connection.sent == []
             assert store.scheduled() == 1
             runtime.tick(11000, 11000)
@@ -110,10 +109,10 @@ def test_fleet_uses_real_outbox_and_only_application_ack_drains_each_vehicle(tmp
             assert topic == f"fleet/v1/{vehicle}/up/status"
             batch = Batch.parse(wire, topic)
             runtime.tick(11001, 11001)
-            assert not drained(runtime)  # MQTT publish is not a storage ACK.
+            assert not runtime.drained()  # MQTT publish is not a storage ACK.
             connection.incoming.append((f"fleet/v1/{vehicle}/ack/status", canonical(ack_for(batch))))
             runtime.tick(11002, 11002)
-            assert drained(runtime)
+            assert runtime.drained()
             assert store.ring_count() == 1
 
 
@@ -134,7 +133,7 @@ def test_runner_timeout_reports_incomplete_and_keeps_unacknowledged_data(tmp_pat
         connection = Connection()
         connections.append(connection)
         return connection
-    monkeypatch.setattr(cli, "Connection", connect)
+    monkeypatch.setattr("fleetsentinel_ingest.agent.application.Connection", connect)
     args = SimpleNamespace(pki=tmp_path, state_dir=tmp_path / "state", host="localhost",
                            port=8883, drain_timeout=0)
     assert cli.run(args, {"scene": [signal(100)]},

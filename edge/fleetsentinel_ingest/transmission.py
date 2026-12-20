@@ -6,7 +6,7 @@ and restarts, even when no further sensor input arrives.
 """
 import json
 
-from .live_signals import LIVE_CHANNELS
+from .live.signals import LIVE_CHANNELS
 from .telemetry_store import CapacityError
 
 

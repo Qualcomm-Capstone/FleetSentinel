@@ -8,8 +8,8 @@ import json
 import threading
 import uuid
 
-from .clip_upload import HttpFailure, ObjectTransport
-from .mqtt_contract import canonical, identity
+from fleetsentinel_ingest.clips.upload import HttpFailure, ObjectTransport
+from fleetsentinel_ingest.mqtt_contract import canonical, identity
 
 MAX_CONTROL_BYTES = 1024 * 1024
 

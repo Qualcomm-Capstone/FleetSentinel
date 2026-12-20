@@ -1,7 +1,7 @@
 """ack이 다른 스레드에서 올 때 WAL이 버티는가.
 
 `LoopbackGateway`는 `send()` 안에서 동기로 ack을 돌려줬다. 그래서 커밋과 읽기가 항상
-같은 스레드였고 경합이 없었다. :class:`~fleetsentinel_ingest.grpc_transport.GrpcTransport`
+같은 스레드였고 경합이 없었다. :class:`~fleetsentinel_ingest.legacy.grpc_transport.GrpcTransport`
 는 CACK을 **역방향 스트림에서 읽는 별도 스레드**로 받으므로 전제가 바뀐다:
 
     cack-reader 스레드 :  on_ack → Wal.commit → _truncate_before → path.unlink()
@@ -16,8 +16,8 @@ import threading
 
 import pytest
 
-from fleetsentinel_ingest.shipping import WalShipper
-from fleetsentinel_ingest.wal import Wal
+from fleetsentinel_ingest.legacy.shipping import WalShipper
+from fleetsentinel_ingest.legacy.wal import Wal
 
 
 class _NullTransport:
@@ -48,7 +48,7 @@ class TestConcurrentCommitAndRead:
     def test_truncate_never_overlaps_a_read(self, tmp_path, monkeypatch):
         import time as _time
 
-        from fleetsentinel_ingest import wal as wal_mod
+        from fleetsentinel_ingest.legacy import wal as wal_mod
 
         wal = Wal(tmp_path, segment_bytes=8 * 1024)
         total = 2000

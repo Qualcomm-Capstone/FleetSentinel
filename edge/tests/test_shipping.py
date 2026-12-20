@@ -7,13 +7,13 @@ import sys
 import time
 from pathlib import Path
 
-from fleetsentinel_ingest.shipping import (
+from fleetsentinel_ingest.legacy.shipping import (
     AckTracker,
     LoopbackGateway,
     WalShipper,
     read_gateway_log,
 )
-from fleetsentinel_ingest.wal import Wal
+from fleetsentinel_ingest.legacy.wal import Wal
 
 from ._ship_child import payload_for
 

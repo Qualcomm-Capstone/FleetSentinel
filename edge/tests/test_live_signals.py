@@ -1,4 +1,4 @@
-from fleetsentinel_ingest.live_signals import LiveSignals
+from fleetsentinel_ingest.live.signals import LiveSignals
 from fleetsentinel_ingest.mqtt_contract import Batch, Record
 from fleetsentinel_ingest.telemetry_codec import encode_signal
 

@@ -12,7 +12,7 @@ import secrets
 import sqlite3
 import time
 
-from .mqtt_contract import identity
+from fleetsentinel_ingest.mqtt_contract import identity
 
 CAMERAS = tuple("CAM_" + name for name in (
     "FRONT", "FRONT_LEFT", "FRONT_RIGHT", "BACK", "BACK_LEFT", "BACK_RIGHT"))
@@ -310,6 +310,8 @@ def validate_live_command(command, cameras=CAMERAS):
         seen.add(camera)
         stream = channel.get("stream", "")
         prefix = f"live/{command['vehicle_id']}/{camera}/"
+        if not isinstance(stream, str):
+            raise ValueError("invalid live stream identity")
         suffix = stream.removeprefix(prefix)
         if (not stream.startswith(prefix) or len(suffix) != 32
                 or any(c not in "0123456789abcdef" for c in suffix)):

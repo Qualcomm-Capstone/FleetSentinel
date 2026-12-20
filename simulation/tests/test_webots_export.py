@@ -37,7 +37,7 @@ def capture(tmp_path, *, missing_pose=None, map_present=True, lossless=False):
     Image.new("RGB", (8, 6), "red").save(image_buffer, format="JPEG")
     image = image_buffer.getvalue()
     if lossless:
-        from fleetsentinel_ingest.raw_camera import RawCameraFrame, ENCODING
+        from fleetsentinel_ingest.clips.camera import RawCameraFrame, ENCODING
         image = RawCameraFrame(bytes([0, 0, 255, 255]) * 48, 8, 6, 0).pack()
         for spec in specs.values():
             if spec["kind"] == "camera":

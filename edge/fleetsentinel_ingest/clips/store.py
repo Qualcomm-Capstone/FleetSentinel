@@ -17,7 +17,8 @@ import threading
 import uuid
 from pathlib import Path
 
-from .telemetry_store import CapacityError
+from fleetsentinel_ingest.collection_policy import ANOMALY_POST_US
+from fleetsentinel_ingest.telemetry_store import CapacityError
 
 
 def now_us():
@@ -235,7 +236,7 @@ class RawStore:
 
     def anomaly(self, episode_id, event_us, *, now_us=None):
         return self.request_clip(episode_id, max(0, event_us - 10_000_000),
-                                 event_us + 20_000_000, now_us=now_us, kind="anomaly")
+                                 event_us + ANOMALY_POST_US, now_us=now_us, kind="anomaly")
 
     def request_status(self, request_id):
         with self.telemetry.lock:
@@ -417,8 +418,8 @@ class RawStore:
             self.telemetry.set_meta("raw_capacity_blocked:" + str(self.root), "0")
 
     def recover(self):
-        from .raw_recorder import recover_file
-        from .raw_coverage import scan_camera_ranges
+        from fleetsentinel_ingest.clips.recorder import recover_file
+        from fleetsentinel_ingest.clips.coverage import scan_camera_ranges
         with self.telemetry.lock:
             rows = self.db.execute("SELECT id,state,metadata FROM raw_files WHERE root=? AND state IN ('OPEN','DELETING','CLOSED')",
                                    (str(self.root),)).fetchall()

@@ -1,12 +1,12 @@
 import json
 
 from fleetsentinel_ingest.collection_policy import Collector, Policy
-from fleetsentinel_ingest.live_sessions import LiveSessions
+from fleetsentinel_ingest.live.sessions import LiveSessions
 from simulation.nuscenes.nuscenes_player import SensorEvent
 from simulation.nuscenes.nuscenes_runtime import SceneReplay
-from fleetsentinel_ingest.raw_exports import RawExports
-from fleetsentinel_ingest.raw_recorder import RawRecorder
-from fleetsentinel_ingest.raw_store import RawStore
+from fleetsentinel_ingest.clips.exports import RawExports
+from fleetsentinel_ingest.clips.recorder import RawRecorder
+from fleetsentinel_ingest.clips.store import RawStore
 from fleetsentinel_ingest.telemetry_codec import protobuf_bytes
 from fleetsentinel_ingest.telemetry_store import TelemetryStore
 from edge.tests.test_raw_exports import messages
@@ -197,6 +197,6 @@ def test_closed_legacy_recording_gets_camera_index_without_changing_bytes(tmp_pa
 
 
 def test_legacy_prefixes_without_predecessor_evidence_do_not_invent_continuity():
-    from fleetsentinel_ingest.raw_coverage import video_ranges
+    from fleetsentinel_ingest.clips.coverage import video_ranges
     snapshots = [dict(scene_id="scene", camera_ranges={"/camera/CAM_FRONT": [[t, t + 1]]}) for t in (100, 300)]
     assert video_ranges(snapshots, "CAM_FRONT", 100, 301) == [[100, 101], [300, 301]]

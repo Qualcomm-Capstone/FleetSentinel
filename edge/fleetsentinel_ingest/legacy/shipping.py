@@ -42,7 +42,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Protocol
 
-from .wal import Wal
+from fleetsentinel_ingest.legacy.wal import Wal
 
 __all__ = [
     "AckTracker",

@@ -5,9 +5,9 @@ import json
 from PIL import Image
 
 from fleetsentinel_ingest.collection_policy import Collector
-from fleetsentinel_ingest.live_codec import PreviewTrack
-from fleetsentinel_ingest.live_media import LatestFrames, LiveEdge, read_stamp, stamp_preview
-from fleetsentinel_ingest.live_sessions import LiveSessions
+from fleetsentinel_ingest.live.codec import PreviewTrack
+from fleetsentinel_ingest.live.media import LatestFrames, LiveEdge, read_stamp, stamp_preview
+from fleetsentinel_ingest.live.sessions import LiveSessions
 from fleetsentinel_ingest.telemetry_store import TelemetryStore
 
 
@@ -112,14 +112,14 @@ def test_relay_reclaims_retired_peer_rate_without_exceeding_budget():
 
 def test_shared_probe_and_alert_require_two_peers_of_one_camera(monkeypatch):
     from types import SimpleNamespace
-    from fleetsentinel_ingest.live_rate import PeerPressure, UplinkRate
-    from fleetsentinel_ingest.live_sessions import peer_tag
+    from fleetsentinel_ingest.live.rate import PeerPressure, UplinkRate
+    from fleetsentinel_ingest.live.sessions import peer_tag
 
     sent = []
     edge = LiveEdge(SimpleNamespace(vehicle_id="vehicle-1"), "http://localhost",
                     publish=lambda topic, payload: sent.append((topic, json.loads(payload))))
     now = [3]
-    monkeypatch.setattr("fleetsentinel_ingest.live_media.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("fleetsentinel_ingest.live.media.time.monotonic", lambda: now[0])
     channel = dict(camera="CAM_FRONT", stream="front", peers=["one", "two"], media=False)
     desired = dict(command_id="cmd")
     for peer in channel["peers"]:
@@ -221,10 +221,10 @@ def test_same_packet_is_shared_and_a_late_viewer_resumes_on_a_keyframe():
 
 
 def test_receiver_estimate_requires_congestion_and_does_not_affect_other_camera(monkeypatch):
-    from fleetsentinel_ingest.live_codec import PeerPacketizer
+    from fleetsentinel_ingest.live.codec import PeerPacketizer
 
     now = [10.0]
-    monkeypatch.setattr("fleetsentinel_ingest.live_media.time.monotonic", lambda: now[0])
+    monkeypatch.setattr("fleetsentinel_ingest.live.media.time.monotonic", lambda: now[0])
     edge = LiveEdge(None, "http://localhost")
     for key in (("CAM_FRONT", "a"), ("CAM_FRONT", "b"), ("CAM_BACK", "c")):
         edge.publishers[key] = PreviewTrack(edge, key[0], 2_000_000)

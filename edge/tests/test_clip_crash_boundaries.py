@@ -8,9 +8,9 @@ import sqlite3
 
 import pytest
 
-from fleetsentinel_ingest.clip_upload import ClipUploader
-from fleetsentinel_ingest.raw_recorder import RawRecorder
-from fleetsentinel_ingest.raw_store import RawStore
+from fleetsentinel_ingest.clips.upload import ClipUploader
+from fleetsentinel_ingest.clips.recorder import RawRecorder
+from fleetsentinel_ingest.clips.store import RawStore
 from fleetsentinel_ingest.telemetry_store import TelemetryStore
 from .test_clip_upload import Transport
 

@@ -5,8 +5,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from fleetsentinel_ingest.clip_mqtt import MqttClipTransport, MAX_CONTROL_BYTES
-from fleetsentinel_ingest.clip_upload import HttpFailure
+from fleetsentinel_ingest.clips.mqtt import MqttClipTransport, MAX_CONTROL_BYTES
+from fleetsentinel_ingest.clips.upload import HttpFailure
 
 
 class Connection:

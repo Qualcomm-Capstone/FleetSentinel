@@ -1,0 +1,1 @@
+"""Vehicle input adapters."""

@@ -4,8 +4,8 @@ import selectors
 import subprocess
 import sys
 
-from fleetsentinel_ingest.raw_exports import RawExports
-from fleetsentinel_ingest.raw_store import RawStore
+from fleetsentinel_ingest.clips.exports import RawExports
+from fleetsentinel_ingest.clips.store import RawStore
 from fleetsentinel_ingest.telemetry_store import TelemetryStore
 from edge.tests.test_raw_exports import messages
 
@@ -14,9 +14,9 @@ def test_sigkill_preserves_requested_open_prefix_past_retention(tmp_path):
     child = r'''
 import json, sys, time
 from pathlib import Path
-from fleetsentinel_ingest.raw_exports import RawExports
-from fleetsentinel_ingest.raw_recorder import RawRecorder
-from fleetsentinel_ingest.raw_store import RawStore
+from fleetsentinel_ingest.clips.exports import RawExports
+from fleetsentinel_ingest.clips.recorder import RawRecorder
+from fleetsentinel_ingest.clips.store import RawStore
 from fleetsentinel_ingest.telemetry_store import TelemetryStore
 root = Path(sys.argv[1])
 store = TelemetryStore(root / "edge.sqlite", "v1")

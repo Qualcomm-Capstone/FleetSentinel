@@ -6,8 +6,8 @@ import numpy as np
 from PIL import Image
 import pytest
 from aiortc.codecs.h264 import H264PayloadDescriptor
-from fleetsentinel_ingest.live_codec import VideoToolboxH264Encoder
-from fleetsentinel_ingest.live_media import stamp_preview, read_timing
+from fleetsentinel_ingest.live.codec import VideoToolboxH264Encoder
+from fleetsentinel_ingest.live.media import stamp_preview, read_timing
 
 @pytest.mark.skipif(os.environ.get("RUN_VIDEOTOOLBOX") != "1", reason="explicit Mac hardware gate")
 def test_native_encoder_no_delayed_frames_crc_colour_resize_and_bitrate():

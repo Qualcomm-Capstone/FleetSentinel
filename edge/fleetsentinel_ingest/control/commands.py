@@ -6,8 +6,9 @@ API must add per-operator authorization/audit and a shared transactional databas
 import json
 import sqlite3
 
-from .mqtt_contract import canonical, identity
-from .collection_policy import Policy, validate_clip_command
+from fleetsentinel_ingest.mqtt_contract import canonical, identity
+from fleetsentinel_ingest.collection_policy import Policy
+from .vehicle import validate_clip_command
 
 
 class CommandStore:
@@ -28,10 +29,10 @@ class CommandStore:
         if command["type"] == "collection_policy":
             Policy.from_command(command)
         elif command["type"] == "live_sync":
-            from .live_sessions import validate_live_command
+            from fleetsentinel_ingest.live.sessions import validate_live_command
             validate_live_command(command)
         elif command["type"] == "raw_export_request":
-            from .raw_exports import validate_export
+            from fleetsentinel_ingest.clips.exports import validate_export
             validate_export(command)
         elif command["type"] in ("raw_export_status", "raw_export_retry"):
             identity(command["request_id"])

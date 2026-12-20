@@ -31,9 +31,9 @@ from typing import Callable, Iterator, Optional
 
 import grpc
 
-from .proto import ingest_pb2, ingest_pb2_grpc
-from .telemetry_codec import is_protobuf, protobuf_bytes
-from .wal import KIND_SEGMENT_REF, KIND_SIGNAL
+from fleetsentinel_ingest.proto import ingest_pb2, ingest_pb2_grpc
+from fleetsentinel_ingest.telemetry_codec import is_protobuf, protobuf_bytes
+from fleetsentinel_ingest.legacy.wal import KIND_SEGMENT_REF, KIND_SIGNAL
 
 __all__ = [
     "GrpcTransport",

@@ -112,7 +112,7 @@ def validate_recordings(state, profile):
             for _, channel, message in make_reader(stream).iter_messages():
                 name = channel.topic.rsplit("/", 1)[-1]
                 if channel.topic.startswith("/camera/"):
-                    from fleetsentinel_ingest.raw_camera import ENCODING, unpack
+                    from fleetsentinel_ingest.clips.camera import ENCODING, unpack
                     assert channel.message_encoding in (ENCODING, "image/jpeg" if full else "image/png")
                     with (unpack(message.data).image() if channel.message_encoding == ENCODING
                           else Image.open(io.BytesIO(message.data))) as image:

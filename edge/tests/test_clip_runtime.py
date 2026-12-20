@@ -1,13 +1,13 @@
 """CLI/runtime wiring preserves late clock alignment and baseline telemetry."""
 from pathlib import Path
 
-from fleetsentinel_ingest.mqtt_runtime import RawReplayRuntime
-from fleetsentinel_ingest.raw_store import RawStore
+from fleetsentinel_ingest.receivers.mcap import RawReplayRuntime
+from fleetsentinel_ingest.clips.store import RawStore
 from fleetsentinel_ingest.telemetry_store import TelemetryStore
 
 
 def test_given_source_when_runtime_replays_then_delegate_lazy_clock_alignment_without_pre_read(tmp_path, monkeypatch):
-    from fleetsentinel_ingest import raw_recorder
+    from fleetsentinel_ingest.clips import recorder as raw_recorder
     with TelemetryStore(tmp_path / "edge.sqlite", "v1") as store:
         raw = RawStore(store, tmp_path / "managed")
         # No source file is needed: runtime must not open it before the replay
@@ -17,9 +17,9 @@ def test_given_source_when_runtime_replays_then_delegate_lazy_clock_alignment_wi
         calls = []
         def replay(path, recorder, *, clock, shift_us):
             calls.append((path, shift_us))
-            runtime._stop.set()
+            runtime.stop_event.set()
         monkeypatch.setattr(raw_recorder, "replay_mcap", replay)
-        runtime._run()
+        runtime._work()
         assert calls == [(source, None)]
         assert store.get_meta("raw_replay_state") == "IDLE"
 
@@ -28,7 +28,9 @@ def test_given_cli_raw_options_when_started_then_use_mqtt_control_and_legacy_gat
     import importlib.util
     import io
     import sys
-    from fleetsentinel_ingest import clip_upload, clip_mqtt, legacy_upload_guard
+    from fleetsentinel_ingest.clips import upload as clip_upload
+    from fleetsentinel_ingest.clips import mqtt as clip_mqtt
+    from fleetsentinel_ingest.legacy import upload_guard as legacy_upload_guard
 
     path = Path(__file__).resolve().parents[2] / "simulation" / "scripts" / "mqtt_ingest.py"
     spec = importlib.util.spec_from_file_location("clip_cli_wiring", path)
@@ -37,6 +39,7 @@ def test_given_cli_raw_options_when_started_then_use_mqtt_control_and_legacy_gat
     events = []
 
     class Connection:
+        online = True
         def __init__(self, *args):
             pass
         def start(self):
@@ -48,20 +51,19 @@ def test_given_cli_raw_options_when_started_then_use_mqtt_control_and_legacy_gat
         def publish(self, *args):
             pass
     class Worker:
-        def __init__(self, *args):
+        alive = False
+
+        def __init__(self, *args, **kwargs):
             pass
         def start(self):
+            self.alive = True
             events.append("worker-start")
         def close(self):
+            self.alive = False
             events.append("worker-close")
         def retry_failed(self):
             events.append("explicit-retry")
             return 1
-    class Thread:
-        def __init__(self, target, **kwargs):
-            self.target = target
-        def start(self):
-            self.target()
     def transport(connection, vehicle, *, object_ca):
         assert isinstance(connection, Connection)
         assert vehicle == "v1" and str(object_ca) == "object-ca"
@@ -69,12 +71,11 @@ def test_given_cli_raw_options_when_started_then_use_mqtt_control_and_legacy_gat
     def guard(path):
         assert path == tmp_path / "legacy"
         events.append("legacy-drained")
-    monkeypatch.setattr(cli, "Connection", Connection)
-    monkeypatch.setattr(cli, "RawReplayRuntime", Worker)
+    monkeypatch.setattr("fleetsentinel_ingest.agent.application.Connection", Connection)
+    monkeypatch.setattr("fleetsentinel_ingest.agent.application.RawReplayRuntime", Worker)
     monkeypatch.setattr(clip_upload, "ClipUploader", Worker)
     monkeypatch.setattr(clip_mqtt, "MqttClipTransport", transport)
     monkeypatch.setattr(legacy_upload_guard, "require_drained_legacy_uploads", guard)
-    monkeypatch.setattr(cli.threading, "Thread", Thread)
     monkeypatch.setattr(cli.time, "sleep", lambda seconds: None)
     monkeypatch.setattr(sys, "stdin", io.StringIO(""))
     monkeypatch.setattr(sys, "argv", ["mqtt_ingest.py", "edge", "--client-id", "v1-edge", "--vehicle", "v1",

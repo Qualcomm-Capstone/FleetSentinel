@@ -7,23 +7,22 @@ No raw clips, perception objects, synthetic anomalies, or broker benchmark.
 import argparse
 from collections import Counter
 from contextlib import ExitStack
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 import fcntl
 import json
 import logging
 import math
 from pathlib import Path
-import queue
 import sys
 import time
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(REPO), str(REPO / "edge")]
 
-from fleetsentinel_ingest.collection_policy import Collector, Policy
-from simulation.fleet_replay import ReplayFeed, assign_vehicles, drained
-from fleetsentinel_ingest.mqtt_runtime import Connection, EdgeRuntime
-from fleetsentinel_ingest.telemetry_store import TelemetryStore
+from fleetsentinel_ingest.agent.application import EdgeAgent
+from fleetsentinel_ingest.agent.config import AgentConfig, MqttSettings
+from fleetsentinel_ingest.collection_policy import Policy
+from simulation.fleet_replay import ReplayFeed, assign_vehicles
 
 
 def seconds(value):
@@ -40,7 +39,7 @@ def load_scenes(args):
 
     nusc = NuScenes(version=args.version, dataroot=str(args.dataroot), verbose=False)
     available = {scene["name"]: scene for scene in nusc.scene}
-    names = args.scene or sorted(available)[:args.vehicles]
+    names = args.scene or sorted(available)[: args.vehicles]
     unknown = set(names) - available.keys()
     if unknown:
         raise ValueError(f"unknown scenes: {sorted(unknown)}")
@@ -49,8 +48,10 @@ def load_scenes(args):
         can = NuScenesCanBus(dataroot=str(args.dataroot))
     else:
         logging.warning("CAN bus extension absent: only ego_pose will be replayed")
-    return {name: extract_native_signals(nusc, available[name], "source", can_api=can)
-            for name in dict.fromkeys(names)}
+    return {
+        name: extract_native_signals(nusc, available[name], "source", can_api=can)
+        for name in dict.fromkeys(names)
+    }
 
 
 def run(args, scenes, assignments, policy):
@@ -67,67 +68,103 @@ def run(args, scenes, assignments, policy):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             raise ValueError("another fleet runner owns this state directory") from exc
-        vehicles = []
+        agents = []
         for assignment in assignments:
             vehicle = assignment.vehicle_id
-            store = resources.enter_context(TelemetryStore(args.state_dir / f"{vehicle}.sqlite", vehicle))
-            connection = Connection(vehicle, args.host, args.port, args.pki / "ca.crt",
-                                    args.pki / f"{vehicle}.crt", args.pki / f"{vehicle}.key",
-                                    [f"fleet/v1/{vehicle}/ack/+", f"fleet/v1/{vehicle}/command"])
-            resources.callback(connection.close)
-            runtime = EdgeRuntime(Collector(store, policy), connection, queue.Queue(maxsize=128))
-            vehicles.append(dict(assignment=assignment, runtime=runtime, started=False))
-        mono = time.monotonic_ns() // 1000
+            config = AgentConfig(
+                vehicle,
+                args.state_dir / f"{vehicle}.sqlite",
+                policy,
+                MqttSettings.for_vehicle(args.host, args.port, args.pki, vehicle),
+            )
+            agents.append(resources.enter_context(EdgeAgent.open(config, start=False)))
+        # Use a common epoch after all vehicles have acquired their storage.
+        start = time.monotonic_ns() // 1000
         epoch = time.time_ns() // 1000
-        end_us = mono
-        for item in vehicles:
-            a = item["assignment"]
-            rows = scenes[a.scene_name]
-            item["feed"] = ReplayFeed(rows, item["runtime"].samples, offset_us=a.offset_us,
-                                      epoch_us=epoch + a.delay_us, start_us=mono + a.delay_us)
-            end_us = max(end_us, mono + a.delay_us + rows[-1].sensor_time
-                         - rows[0].sensor_time - a.offset_us)
-        deadline = end_us + round(args.drain_timeout * 1_000_000)
-        next_report = mono
-        interrupted = False
-        try:
-            while True:
-                now = time.monotonic_ns() // 1000
-                for item in vehicles:
-                    feed, runtime = item["feed"], item["runtime"]
-                    if now < feed.start_us:
-                        continue
-                    if not item["started"]:
-                        runtime.connection.start()
-                        item["started"] = True
-                    feed.fill(time.monotonic_ns() // 1000)
-                    runtime.tick(time.time_ns() // 1_000_000, time.monotonic_ns() // 1_000_000)
-                if now >= next_report:
-                    print(json.dumps({"elapsed_s": round((now - mono) / 1e6, 1),
-                                      "vehicles": status(vehicles)}), flush=True)
-                    next_report = now + 5_000_000
-                if all(item["feed"].done and drained(item["runtime"]) for item in vehicles):
-                    break
-                if now >= deadline:
-                    break
-                time.sleep(0.01)
-        except KeyboardInterrupt:
-            interrupted = True
-        complete = all(item["feed"].done and drained(item["runtime"]) for item in vehicles)
-        print(json.dumps({"complete": complete, "interrupted": interrupted,
-                          "vehicles": status(vehicles)}, indent=2), flush=True)
-        return 130 if interrupted else (0 if complete else 2)
+        vehicles = []
+        for assignment, agent in zip(assignments, agents, strict=True):
+            feed = ReplayFeed(
+                scenes[assignment.scene_name],
+                agent.runtime.samples,
+                offset_us=assignment.offset_us,
+                epoch_us=epoch + assignment.delay_us,
+                start_us=start + assignment.delay_us,
+            )
+            vehicles.append(ReplayVehicle(agent, feed))
+        deadline = max(v.end_us for v in vehicles) + round(args.drain_timeout * 1_000_000)
+        return play(vehicles, start, deadline)
 
 
-def status(vehicles):
-    return [{"vehicle_id": item["assignment"].vehicle_id,
-             "source_remaining": len(item["feed"].rows) - item["feed"].index,
-             "enqueued": item["feed"].enqueued,
-             "unadmitted": item["runtime"].samples.qsize() + len(item["runtime"].pending),
-             "pending_ack": item["runtime"].store.pending(),
-             "deferred_history": item["runtime"].store.deferred_history(),
-             "scheduled": item["runtime"].store.scheduled(),
-             "max_enqueue_lag_ms": round(item["feed"].max_lag_us / 1000, 3)} for item in vehicles]
+@dataclass
+class ReplayVehicle:
+    agent: EdgeAgent
+    feed: ReplayFeed
+    started: bool = False
+
+    @property
+    def end_us(self):
+        return self.feed.start_us + self.feed.rows[-1].sensor_time - self.feed.source_start_us
+
+    @property
+    def complete(self):
+        return self.feed.done and self.agent.drained()
+
+    def tick(self, now):
+        if now < self.feed.start_us:
+            return
+        if not self.started:
+            self.agent.start()
+            self.started = True
+        self.feed.fill(time.monotonic_ns() // 1000)
+        self.agent.tick()
+
+    def status(self):
+        store = self.agent.store
+        return dict(
+            vehicle_id=self.agent.config.vehicle,
+            source_remaining=len(self.feed.rows) - self.feed.index,
+            enqueued=self.feed.enqueued,
+            unadmitted=self.agent.runtime.unadmitted,
+            pending_ack=store.pending(),
+            deferred_history=store.deferred_history(),
+            scheduled=store.scheduled(),
+            max_enqueue_lag_ms=round(self.feed.max_lag_us / 1000, 3),
+        )
+
+
+def play(vehicles, start, deadline):
+    next_report = start
+    interrupted = False
+    try:
+        while True:
+            now = time.monotonic_ns() // 1000
+            for vehicle in vehicles:
+                vehicle.tick(now)
+            if now >= next_report:
+                print(
+                    json.dumps(
+                        {
+                            "elapsed_s": round((now - start) / 1e6, 1),
+                            "vehicles": [v.status() for v in vehicles],
+                        }
+                    ),
+                    flush=True,
+                )
+                next_report = now + 5_000_000
+            if now >= deadline or all(v.complete for v in vehicles):
+                break
+            time.sleep(0.01)
+    except KeyboardInterrupt:
+        interrupted = True
+    complete = all(v.complete for v in vehicles)
+    print(
+        json.dumps(
+            {"complete": complete, "interrupted": interrupted, "vehicles": [v.status() for v in vehicles]},
+            indent=2,
+        ),
+        flush=True,
+    )
+    return 130 if interrupted else (0 if complete else 2)
 
 
 def main():
@@ -139,26 +176,44 @@ def main():
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--max-offset", type=seconds, default=5.0, help="maximum source offset in seconds")
     parser.add_argument("--ramp-seconds", type=seconds, default=3.0, help="spread connection/replay starts")
-    parser.add_argument("--drain-timeout", type=seconds, default=30.0, help="ACK grace after scheduled scene end")
+    parser.add_argument(
+        "--drain-timeout", type=seconds, default=30.0, help="ACK grace after scheduled scene end"
+    )
     parser.add_argument("--host", default="localhost")
     parser.add_argument("--port", type=int, default=8883)
     parser.add_argument("--pki", type=Path, help="existing per-vehicle MQTT certificates")
     parser.add_argument("--state-dir", type=Path, default=Path("data/fleet-replay"))
     parser.add_argument("--policy", type=Path, help="initial Policy JSON; persisted operator policy wins")
-    parser.add_argument("--dry-run", action="store_true", help="inspect assignment without MQTT or database writes")
+    parser.add_argument(
+        "--dry-run", action="store_true", help="inspect assignment without MQTT or database writes"
+    )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
     try:
         policy = Policy(**json.loads(args.policy.read_text())) if args.policy else Policy()
         scenes = load_scenes(args)
-        assignments = assign_vehicles(scenes, args.vehicles, seed=args.seed,
-                                      max_offset_us=round(args.max_offset * 1e6),
-                                      ramp_us=round(args.ramp_seconds * 1e6))
-        print(json.dumps({"seed": args.seed, "policy": asdict(policy),
-                          "assignments": [asdict(a) for a in assignments],
-                          "scenes": {name: {"samples": len(rows),
-                                             "channels": dict(Counter(r.channel for r in rows))}
-                                     for name, rows in scenes.items()}}, indent=2), flush=True)
+        assignments = assign_vehicles(
+            scenes,
+            args.vehicles,
+            seed=args.seed,
+            max_offset_us=round(args.max_offset * 1e6),
+            ramp_us=round(args.ramp_seconds * 1e6),
+        )
+        print(
+            json.dumps(
+                {
+                    "seed": args.seed,
+                    "policy": asdict(policy),
+                    "assignments": [asdict(a) for a in assignments],
+                    "scenes": {
+                        name: {"samples": len(rows), "channels": dict(Counter(r.channel for r in rows))}
+                        for name, rows in scenes.items()
+                    },
+                },
+                indent=2,
+            ),
+            flush=True,
+        )
         return 0 if args.dry_run else run(args, scenes, assignments, policy)
     except (ValueError, OSError) as exc:
         parser.exit(2, f"replay_fleet: {exc}\n")

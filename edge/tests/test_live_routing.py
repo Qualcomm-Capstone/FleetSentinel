@@ -12,8 +12,8 @@ from aiohttp import web
 from PIL import Image
 
 from fleetsentinel_ingest.collection_policy import Collector
-from fleetsentinel_ingest.live_control import LiveControl, LIVE_TOPICS
-from fleetsentinel_ingest.live_media import LiveEdge
+from fleetsentinel_ingest.control.live import LiveControl, LIVE_TOPICS
+from fleetsentinel_ingest.live.media import LiveEdge
 from fleetsentinel_ingest.mqtt_runtime import EdgePump, edge_receive
 from fleetsentinel_ingest.telemetry_store import TelemetryStore
 from simulation.services.live import signaling, start_media_ui, start_turn

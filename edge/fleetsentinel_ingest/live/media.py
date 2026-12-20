@@ -17,10 +17,11 @@ import threading
 import time
 from urllib.parse import urljoin, urlsplit
 
-from .mqtt_contract import canonical
-from .live_rate import PeerPressure, UplinkRate
-from .live_sessions import peer_tag
-from .live_signaling import fetch_offer, signaling_origin
+from fleetsentinel_ingest.agent.worker import BackgroundWorker
+from fleetsentinel_ingest.mqtt_contract import canonical
+from fleetsentinel_ingest.live.rate import PeerPressure, UplinkRate
+from fleetsentinel_ingest.live.sessions import peer_tag
+from fleetsentinel_ingest.live.signaling import fetch_offer, signaling_origin
 
 LOG = logging.getLogger(__name__)
 MARKER_HEIGHT = 16
@@ -96,13 +97,20 @@ class LatestFrames:
                     or self.clock() - self.offered_at[camera] > 1)
 
 
-class LiveEdge:
+def validate_endpoints(media_url, signaling_url):
+    if not isinstance(media_url, str) or (signaling_url is not None and not isinstance(signaling_url, str)):
+        raise ValueError("invalid live endpoint")
+    parsed = urlsplit(media_url)
+    if parsed.scheme not in ("https", "http") or not parsed.hostname or parsed.username:
+        raise ValueError("invalid configured media endpoint")
+    if parsed.scheme == "http" and parsed.hostname not in ("localhost", "127.0.0.1", "::1"):
+        raise ValueError("non-loopback live signaling requires HTTPS")
+    return signaling_origin(signaling_url) if signaling_url else None
+
+
+class LiveEdge(BackgroundWorker):
     def __init__(self, store, media_url, *, transport=None, publish=None, ice_servers=(), signaling_url=None, source_clock="wall", encoder_backend="software"):
-        parsed = urlsplit(media_url)
-        if parsed.scheme not in ("https", "http") or not parsed.hostname or parsed.username:
-            raise ValueError("invalid configured media endpoint")
-        if parsed.scheme == "http" and parsed.hostname not in ("localhost", "127.0.0.1", "::1"):
-            raise ValueError("non-loopback live signaling requires HTTPS")
+        self.signaling_url = validate_endpoints(media_url, signaling_url)
         if source_clock not in ("wall", "simulation"):
             raise ValueError("unknown live source clock")
         self.encoder_backend = encoder_backend
@@ -110,14 +118,12 @@ class LiveEdge:
         self.store, self.media_url, self.transport = store, media_url.rstrip("/"), transport
         self.ice_servers = tuple(ice_servers)
         self.mailbox = LatestFrames()
-        self.stop_event = threading.Event()
-        self.thread = None
+        super().__init__("live-media", timeout=12)
         self.health_lock = threading.Lock()
         self.health = {}
         self.pressure = {}
         self.publish = publish
         self.alerted = {}
-        self.signaling_url = signaling_origin(signaling_url) if signaling_url else None
         self.uplink_bps, self.stream_bps = 6_000_000, 2_000_000
         # Key by (camera, exchange). A None exchange denotes the shared WHIP publisher.
         self.publishers = {}
@@ -126,7 +132,7 @@ class LiveEdge:
         self.encoding = {}
 
     def _share_rates(self):
-        from .live_codec import PreviewLayer
+        from fleetsentinel_ingest.live.codec import PreviewLayer
 
         if not self.publishers:
             self.layers.clear()
@@ -262,7 +268,7 @@ class LiveEdge:
     def _encode_preview(capture_us, payload, jobs):
         import av
         from PIL import Image
-        from .raw_camera import RawCameraFrame
+        from fleetsentinel_ingest.clips.camera import RawCameraFrame
 
         raw = isinstance(payload, RawCameraFrame)
         wall_us = payload.captured_wall_us if raw else None
@@ -343,7 +349,7 @@ class LiveEdge:
     async def _publish(self, camera, stream, publish_token, peer=None):
         import aiohttp
         from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSessionDescription, RTCRtpSender
-        from .live_codec import PreviewTrack, install_packetizer
+        from fleetsentinel_ingest.live.codec import PreviewTrack, install_packetizer
 
         key = (camera, peer)
         servers = self.ice_servers
@@ -498,20 +504,13 @@ class LiveEdge:
                 self.transport.set_live_priority(False)
 
     def start(self):
-        if self.thread:
-            raise RuntimeError("live worker already started")
         # Load codec/crypto modules when the service starts, not on an operator's
         # first click. No camera is decoded, encoded or transmitted here.
         import aiortc  # noqa: F401
         import av  # noqa: F401
         with self.store.atomic():
             self.store.set_meta("live_source_ended", "0")
-        self.thread = threading.Thread(target=lambda: asyncio.run(self._run()), name="live-media", daemon=True)
-        self.thread.start()
+        super().start()
 
-    def close(self):
-        self.stop_event.set()
-        if self.thread:
-            self.thread.join(timeout=12)
-            if self.thread.is_alive():
-                raise RuntimeError("live worker did not stop")
+    def _work(self):
+        asyncio.run(self._run())

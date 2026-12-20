@@ -8,7 +8,7 @@ from edge.tests.telemetry_fixtures import signal_payload
 from fleetsentinel_ingest.telemetry_codec import encode_signal
 from fleetsentinel_ingest.collection_policy import Collector, Policy
 from fleetsentinel_ingest.mqtt_contract import Batch, ack_for, canonical
-from fleetsentinel_ingest.mqtt_runtime import EdgeRuntime
+from fleetsentinel_ingest.agent.pipeline import EdgeRuntime
 from fleetsentinel_ingest.telemetry_store import TelemetryStore
 
 
@@ -88,7 +88,7 @@ def test_given_available_samples_when_tick_runs_then_bounded_group_commits(tmp_p
             observe_batch(batch)
         runtime.collector.observe_batch = record_batch
         for t in range(count):
-            samples.put(json.dumps(signal(t)))
+            samples.put(signal(t))
 
         runtime.tick(1000, 1000)
 
@@ -106,7 +106,7 @@ def test_given_anomaly_between_samples_when_admitted_then_commit_and_send_before
         collector = Collector(store)
         runtime = EdgeRuntime(collector, conn, samples)
         for item in (signal(1000), {"signal": signal(2000), "anomaly": True}, signal(3000)):
-            samples.put(json.dumps(item))
+            samples.put(item)
         observe_batch = collector.observe_batch
         def check_batch(batch):
             if batch[0][0]["sensor_time"] == 3000000:
@@ -134,7 +134,7 @@ def test_given_sqlite_full_when_tick_retries_then_keep_inputs_and_existing_ack_p
             BEGIN INSERT INTO padding VALUES(zeroblob(524288)); END;
         """)
         for t in (1000, 2000):
-            samples.put(json.dumps(signal(t)))
+            samples.put(signal(t))
 
         runtime.tick(1000, 1000)
 
@@ -157,9 +157,9 @@ def test_pressure_keeps_pending_input_commands_and_uploads_alive(tmp_path, caplo
     with TelemetryStore(tmp_path / "edge.sqlite", "v1", max_pending_bytes=2 * len(encode_signal(signal(channel="ms_imu")))) as store:
         conn, samples = FakeConnection(), queue.Queue(maxsize=128)
         runtime = EdgeRuntime(Collector(store, Policy(delivery_mode="sampled"), clock=lambda: 1000), conn, samples)
-        samples.put(json.dumps({"signal": signal(channel="ms_imu"), "anomaly": True}))
-        samples.put(json.dumps(signal()))
-        samples.put(json.dumps(signal(2000, channel="fleet_status")))
+        samples.put({"signal": signal(channel="ms_imu"), "anomaly": True})
+        samples.put(signal())
+        samples.put(signal(2000, channel="fleet_status"))
         runtime.tick(1000, 1000)
         assert runtime.blocked
         assert samples.qsize() + len(runtime.pending) == 2
@@ -190,8 +190,8 @@ def test_full_outbox_restart_and_network_recovery_drain_before_readmitting(tmp_p
     with TelemetryStore(path, "v1", max_pending_bytes=len(signal_payload(b"x" * 80))) as store:
         conn, samples = FakeConnection(), queue.Queue(maxsize=128)
         conn.online = False
-        samples.put(json.dumps(signal()))
-        samples.put(json.dumps(signal(2000)))
+        samples.put(signal())
+        samples.put(signal(2000))
         runtime = EdgeRuntime(Collector(store, Policy(delivery_mode="sampled")), conn, samples)
         for now in (1000, 2000, 3000):
             runtime.tick(now, now)
@@ -267,17 +267,9 @@ def test_cli_drains_anomaly_and_next_input_without_exiting_on_capacity(tmp_path,
             if self.rounds == 3:
                 raise KeyboardInterrupt
 
-    class InlineThread:
-        def __init__(self, target, **kwargs):
-            self.target = target
-
-        def start(self):
-            self.target()
-
     conn = Connection()
     database = tmp_path / "cli.sqlite"
-    monkeypatch.setattr(cli, "Connection", lambda *args: conn)
-    monkeypatch.setattr(cli.threading, "Thread", InlineThread)
+    monkeypatch.setattr("fleetsentinel_ingest.agent.application.Connection", lambda *args: conn)
     monkeypatch.setattr(cli.time, "sleep", lambda seconds: None)
     monkeypatch.setattr(cli.time, "time", lambda: 1.0)
     monkeypatch.setattr(sys, "argv", ["mqtt_ingest.py", "edge", "--client-id", "v1", "--vehicle", "v1",

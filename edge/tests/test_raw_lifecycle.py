@@ -4,8 +4,8 @@ import hashlib
 import pytest
 from mcap.reader import make_reader
 
-from fleetsentinel_ingest.raw_recorder import RawRecorder, replay_mcap
-from fleetsentinel_ingest.raw_store import RawStore
+from fleetsentinel_ingest.clips.recorder import RawRecorder, replay_mcap
+from fleetsentinel_ingest.clips.store import RawStore
 from fleetsentinel_ingest.telemetry_store import CapacityError, TelemetryStore
 
 
@@ -104,7 +104,7 @@ def test_crash_recovers_only_synced_messages_and_preserves_pin(spool):
 def test_normal_rotation_hashes_the_bytes_without_reopening_the_file(spool, monkeypatch):
     def unexpected_read(path):
         pytest.fail(f"reread closed MCAP: {path}")
-    monkeypatch.setattr("fleetsentinel_ingest.raw_store.file_sha256", unexpected_read)
+    monkeypatch.setattr("fleetsentinel_ingest.clips.store.file_sha256", unexpected_read)
     record(spool, [5, 6, 20], rotation_us=10, upload_all=True)
     files = spool.pending_files()
     assert len(files) == 2

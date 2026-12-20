@@ -4,8 +4,8 @@ import av
 from PIL import Image
 from aiortc.codecs.h264 import H264PayloadDescriptor
 
-from fleetsentinel_ingest.live_codec import LiveH264Encoder
-from fleetsentinel_ingest.live_media import stamp_preview, read_stamp
+from fleetsentinel_ingest.live.codec import LiveH264Encoder
+from fleetsentinel_ingest.live.media import stamp_preview, read_stamp
 
 
 def test_actual_h264_has_bounded_keyframes_and_preserves_capture_timestamp():
@@ -37,7 +37,7 @@ def test_bitrate_feedback_respects_current_shared_ceiling():
 
 def test_recovery_does_not_repeat_or_drain_old_frames_including_timestamp_wrap():
     from aiortc.rtp import RtpPacket
-    from fleetsentinel_ingest.live_codec import LiveRecoveryBudget
+    from fleetsentinel_ingest.live.codec import LiveRecoveryBudget
     now = [0.0]
     budget = LiveRecoveryBudget(lambda: now[0])
     packet = RtpPacket(sequence_number=1, timestamp=0xfffffff0)
@@ -51,7 +51,7 @@ def test_recovery_does_not_repeat_or_drain_old_frames_including_timestamp_wrap()
 
 def test_recovery_burst_is_bounded_even_when_many_distinct_packets_are_nacked():
     from aiortc.rtp import RtpPacket
-    from fleetsentinel_ingest.live_codec import LiveRecoveryBudget
+    from fleetsentinel_ingest.live.codec import LiveRecoveryBudget
     now = [0.0]
     budget = LiveRecoveryBudget(lambda: now[0])
     def attempt(seq):

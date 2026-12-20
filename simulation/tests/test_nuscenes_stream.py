@@ -11,8 +11,8 @@ from fleetsentinel_ingest.collection_policy import Collector, Policy
 from simulation.nuscenes.nuscenes_player import iter_scene_events, scene_calibration
 from simulation.nuscenes.nuscenes_runtime import SceneReplay
 from fleetsentinel_ingest.proto.ingest_pb2 import VehicleSignal
-from fleetsentinel_ingest.raw_recorder import RawRecorder
-from fleetsentinel_ingest.raw_store import RawStore
+from fleetsentinel_ingest.clips.recorder import RawRecorder
+from fleetsentinel_ingest.clips.store import RawStore
 from fleetsentinel_ingest.telemetry_store import TelemetryStore
 from fleetsentinel_ingest.transmission import RawTransmissionScheduler, TransmissionScheduler
 
@@ -213,9 +213,9 @@ def test_raw_focus_seals_current_partial_without_waiting_for_normal_timer(tmp_pa
 def test_stream_reaches_kafka_bridge_and_object_uploader_with_matching_receipts(tmp_path):
     import hashlib
     import queue
-    from fleetsentinel_ingest.mqtt_runtime import EdgeRuntime
+    from fleetsentinel_ingest.agent.pipeline import EdgeRuntime
     from edge.tests.fake_bridge import FakeBridge
-    from fleetsentinel_ingest.clip_upload import ClipUploader
+    from fleetsentinel_ingest.clips.upload import ClipUploader
     from edge.tests.test_mqtt_edge_runtime import FakeConnection
     from edge.tests.test_mqtt_collection import FakeKafka
     from edge.tests.test_clip_upload import Transport

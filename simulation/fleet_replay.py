@@ -6,7 +6,6 @@ time, while payloads use the corresponding epoch time for downstream queries.
 """
 from bisect import bisect_left
 from dataclasses import dataclass
-import json
 import random
 
 from simulation.signal_encoding import signal_row
@@ -69,13 +68,7 @@ class ReplayFeed:
                 break
             row = signal_row(source)
             row["sensor_time"] = row["log_time"] = self.epoch_us + relative
-            self.samples.put_nowait(json.dumps(row))
+            self.samples.put_nowait(row)
             self.max_lag_us = max(self.max_lag_us, now_us - due)
             self.index += 1
             self.enqueued += 1
-
-
-def drained(runtime):
-    return (runtime.samples.empty() and not runtime.pending
-            and runtime.store.pending() == 0 and runtime.store.deferred_history() == 0
-            and runtime.store.scheduled() == 0)

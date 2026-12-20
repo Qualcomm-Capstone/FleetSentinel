@@ -20,12 +20,16 @@ from mcap.records import Channel, DataEnd, Footer, Message, Metadata, Schema
 from mcap.stream_reader import StreamReader
 from mcap.writer import CompressionType, IndexType, Writer
 
-from .raw_store import sync_directory
-from .raw_coverage import add_camera_sample
-from .telemetry_store import CapacityError
+from fleetsentinel_ingest.clips.store import sync_directory
+from fleetsentinel_ingest.clips.coverage import add_camera_sample
+from fleetsentinel_ingest.telemetry_store import CapacityError
 
 MAGIC = b"\x89MCAP0\r\n"
 TAIL_BYTES = 50  # DataEnd (13), Footer (29), trailing magic (8)
+
+
+class RecordTooLarge(CapacityError):
+    """A single message cannot fit even in a fresh segment."""
 
 
 class _HashedFile(io.BufferedWriter):
@@ -127,7 +131,7 @@ class RawRecorder:
             header_bytes = probe.tell()
             needed = header_bytes + channel_bytes + message_bytes + TAIL_BYTES
             if needed > self.rotation_bytes:
-                raise CapacityError("single raw message exceeds segment rotation byte limit")
+                raise RecordTooLarge("single raw message exceeds segment rotation byte limit")
             self.store.ensure_space(needed, now_us=self.clock_us())
             self._file_id, path = self.store.begin_file(timestamp_us, self._metadata())
             self._fp = _HashedFile(path)

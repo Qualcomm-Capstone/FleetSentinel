@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 
 from .test_mqtt_integration import ROOT, broker, connect, until, pytestmark
-from fleetsentinel_ingest.clip_mqtt import MqttClipTransport
+from fleetsentinel_ingest.clips.mqtt import MqttClipTransport
 
 
 def test_clip_control_large_metadata_reply_loss_and_topic_acl(broker):

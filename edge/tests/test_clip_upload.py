@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from fleetsentinel_ingest.clip_upload import ClipUploader, HttpFailure, ObjectTransport
+from fleetsentinel_ingest.clips.upload import ClipUploader, HttpFailure, ObjectTransport
 from fleetsentinel_ingest.telemetry_store import TelemetryStore
 
 
@@ -199,7 +199,7 @@ def test_given_terminal_server_failure_when_explicitly_retrying_then_poll_same_j
 
 
 def test_given_expired_generation_after_partial_put_when_resuming_then_clear_etags_before_reupload(setup, monkeypatch):
-    from fleetsentinel_ingest import clip_upload
+    from fleetsentinel_ingest.clips import upload as clip_upload
     monkeypatch.setattr(clip_upload, "PART_BYTES", 4)
     store, raw, transport, _ = setup
     worker = uploader(setup)
@@ -342,7 +342,7 @@ def test_given_completed_receipt_with_wrong_checksum_then_keep_raw_pin(setup):
 
 @pytest.mark.parametrize("rate_mib", [1, 4, 32])
 def test_given_tls_transport_when_put_then_no_vehicle_credentials_and_paced_bytes(monkeypatch, rate_mib):
-    import fleetsentinel_ingest.clip_upload as module
+    import fleetsentinel_ingest.clips.upload as module
     contexts, connections, elapsed = [], [], [0.0]
 
     class Context:
@@ -405,8 +405,8 @@ def test_given_tls_transport_when_put_then_no_vehicle_credentials_and_paced_byte
 
 def test_given_real_managed_spool_when_operator_selects_then_upload_and_completed_receipt_unpin(tmp_path):
     from fleetsentinel_ingest.collection_policy import Collector
-    from fleetsentinel_ingest.raw_recorder import RawRecorder
-    from fleetsentinel_ingest.raw_store import RawStore
+    from fleetsentinel_ingest.clips.recorder import RawRecorder
+    from fleetsentinel_ingest.clips.store import RawStore
     with TelemetryStore(tmp_path / "edge.sqlite", "v1") as store:
         raw = RawStore(store, tmp_path / "managed", clock_us=lambda: 1000000)
         recorder = RawRecorder(raw)

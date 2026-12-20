@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from fleetsentinel_ingest.wal import (
+from fleetsentinel_ingest.legacy.wal import (
     HEADER,
     HEADER_SIZE,
     KIND_SEGMENT_REF,
@@ -209,7 +209,7 @@ def test_group_commit_reduces_fsync_count(tmp_path: Path) -> None:
 _WRITER = """
 import time
 from pathlib import Path
-from fleetsentinel_ingest.wal import Wal
+from fleetsentinel_ingest.legacy.wal import Wal
 wal = Wal(Path({wal!r}), segment_bytes=8192, commit_interval_s=0.005)
 i = 0
 while True:

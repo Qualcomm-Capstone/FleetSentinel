@@ -4,7 +4,7 @@ from pathlib import Path
 import struct
 import zlib
 
-from .wal import COMMIT_FILE, HEADER, KIND_SEGMENT_REF, SEGMENT_SUFFIX
+from fleetsentinel_ingest.legacy.wal import COMMIT_FILE, HEADER, KIND_SEGMENT_REF, SEGMENT_SUFFIX
 
 
 def require_drained_legacy_uploads(root: Path) -> None:

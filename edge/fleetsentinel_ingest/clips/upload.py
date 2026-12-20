@@ -16,6 +16,7 @@ import threading
 import time
 from urllib.parse import quote, urlsplit
 
+from fleetsentinel_ingest.agent.worker import BackgroundWorker
 LOG = logging.getLogger(__name__)
 PART_BYTES = 16 * 1024 * 1024
 RATE_BYTES = 4 * 1024 * 1024
@@ -34,24 +35,27 @@ class HttpFailure(Exception):
 
 class ObjectTransport:
     """HTTPS PUT to signed object URLs; never sends vehicle client credentials."""
-    def __init__(self, *, object_ca=None, monotonic=time.monotonic, sleep=time.sleep, rate_bytes=RATE_BYTES):
+    def __init__(self, *, object_ca=None, monotonic=time.monotonic, sleep=None, rate_bytes=RATE_BYTES):
         if type(rate_bytes) is not int or rate_bytes <= 0:
             raise ValueError("object upload rate must be positive integer bytes/second")
         self.rate_bytes = rate_bytes
         self.object_tls = ssl.create_default_context()
         if object_ca is not None:
             self.object_tls.load_verify_locations(cafile=str(object_ca))
-        self.monotonic, self.sleep = monotonic, sleep
+        self._interrupted = threading.Event()
+        self.monotonic, self.sleep = monotonic, sleep or self._interrupted.wait
         self._active, self._lock = None, threading.Lock()
         self.live_priority = threading.Event()
+        self._shutdown = False
 
     def set_live_priority(self, active):
         was_active = self.live_priority.is_set()
         self.live_priority.set() if active else self.live_priority.clear()
         if active and not was_active:
-            # Interrupt a blocking send as well as future chunks. Calling the
-            # base implementation keeps the MQTT control transport alive.
-            ObjectTransport.close(self)
+            # Pause only the active PUT. MQTT control must remain available.
+            self._interrupt()
+        elif not active and not self._shutdown:
+            self._interrupted.clear()
 
     @staticmethod
     def validate_url(url):
@@ -66,6 +70,7 @@ class ObjectTransport:
         connection = http.client.HTTPSConnection(parsed.hostname, parsed.port or 443,
                                                  timeout=timeout, context=context)
         with self._lock:
+            self._check_interrupted()
             self._active = connection
         target = parsed.path or "/"
         if parsed.query:
@@ -79,8 +84,7 @@ class ObjectTransport:
         connection.close()
 
     def put(self, url, data):
-        if self.live_priority.is_set():
-            raise UploadYielded()
+        self._check_interrupted()
         connection, target = self._connection(url, self.object_tls, 120)
         try:
             connection.putrequest("PUT", target)
@@ -89,13 +93,13 @@ class ObjectTransport:
             connection.endheaders()
             started = self.monotonic()
             for offset in range(0, len(data), 64 * 1024):
-                if self.live_priority.is_set():
-                    raise UploadYielded()
+                self._check_interrupted()
                 chunk = data[offset:offset + 64 * 1024]
                 # Pace before sending so even short parts obey the bandwidth cap.
                 delay = started + (offset + len(chunk)) / self.rate_bytes - self.monotonic()
                 if delay > 0:
                     self.sleep(delay)
+                self._check_interrupted()
                 connection.send(chunk)
             response = connection.getresponse()
             if not 200 <= response.status < 300:
@@ -107,7 +111,16 @@ class ObjectTransport:
         finally:
             self._release(connection)
 
+    def _check_interrupted(self):
+        if self._shutdown or self.live_priority.is_set():
+            raise UploadYielded()
+
     def close(self):
+        self._shutdown = True
+        self._interrupt()
+
+    def _interrupt(self):
+        self._interrupted.set()
         with self._lock:
             connection = self._active
             if connection is not None:
@@ -119,12 +132,13 @@ class ObjectTransport:
                 connection.close()
 
 
-class ClipUploader:
+class ClipUploader(BackgroundWorker):
     def __init__(self, store, raw_store, transport, *, clock_us=None, jitter=random.random):
         self.store, self.raw_store, self.transport = store, raw_store, transport
         self.clock_us = clock_us or (lambda: time.time_ns() // 1000)
         self.jitter = jitter
-        self._stop, self._thread, self._step_lock = threading.Event(), None, threading.Lock()
+        super().__init__("clip-upload", timeout=20)
+        self._step_lock = threading.Lock()
         with self.store.atomic():
             self.store.db.execute("""CREATE TABLE IF NOT EXISTS clip_uploads (
                 file_id TEXT PRIMARY KEY, manifest TEXT NOT NULL, job TEXT,
@@ -291,26 +305,17 @@ class ClipUploader:
             self._save(file["id"], local)
             LOG.warning("Raw clip %s: %s", file["id"], local["error"])
 
-    def start(self):
-        if self._thread is not None:
-            raise RuntimeError("upload worker already started")
-        self._thread = threading.Thread(target=self._run, name="clip-upload", daemon=True)
-        self._thread.start()
-
-    def _run(self):
-        while not self._stop.is_set():
+    def _work(self):
+        while not self.stop_event.is_set():
             try:
                 progressed = self.step()
             except Exception:
                 LOG.exception("Raw upload worker failed; selected files remain pinned")
                 progressed = False
-            self._stop.wait(0.05 if progressed else 0.5)
+            self.stop_event.wait(0.05 if progressed else 0.5)
 
     def close(self):
-        self._stop.set()
+        self.stop_event.set()
         if hasattr(self.transport, "close"):
             self.transport.close()
-        if self._thread:
-            self._thread.join(timeout=20)
-            if self._thread.is_alive():
-                raise RuntimeError("upload worker has not stopped; keep its database open")
+        super().close()

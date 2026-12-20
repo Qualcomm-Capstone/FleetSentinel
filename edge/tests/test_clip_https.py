@@ -11,12 +11,12 @@ import time
 
 import pytest
 
-from fleetsentinel_ingest.clip_upload import ClipUploader, HttpFailure, ObjectTransport, UploadYielded
-from fleetsentinel_ingest.clip_mqtt import MqttClipTransport
+from fleetsentinel_ingest.clips.upload import ClipUploader, HttpFailure, ObjectTransport, UploadYielded
+from fleetsentinel_ingest.clips.mqtt import MqttClipTransport
 from fleetsentinel_ingest.collection_policy import Collector
-from fleetsentinel_ingest.mqtt_runtime import EdgeRuntime
-from fleetsentinel_ingest.raw_recorder import RawRecorder
-from fleetsentinel_ingest.raw_store import RawStore
+from fleetsentinel_ingest.agent.pipeline import EdgeRuntime
+from fleetsentinel_ingest.clips.recorder import RawRecorder
+from fleetsentinel_ingest.clips.store import RawStore
 from fleetsentinel_ingest.telemetry_store import TelemetryStore
 
 
@@ -132,8 +132,8 @@ def test_given_slow_mqtt_control_then_telemetry_continues_and_https_put_has_no_v
             transport = MqttClipTransport(mqtt, 'v1', object_ca=certs['ca'])
             worker = ClipUploader(store, raw, transport)
             samples = queue.Queue()
-            samples.put(json.dumps(dict(scene_id='test', channel='ego_pose', sensor_time=1000000,
-                                        log_time=1000000, values_num={}, values_vec={}, values_str={})))
+            samples.put(dict(scene_id='test', channel='ego_pose', sensor_time=1000000,
+                                        log_time=1000000, values_num={}, values_vec={}, values_str={}))
             runtime = EdgeRuntime(Collector(store, clip_uploader=worker), mqtt, samples)
             worker.start()
             assert entered.wait(2)
@@ -152,9 +152,12 @@ def test_given_slow_mqtt_control_then_telemetry_continues_and_https_put_has_no_v
             worker = None
             assert raw.request_status('request')['uploaded_file_ids']
             assert seen['object_peers'] == [None]
+            # The worker owns and closes its transport. Exercise redirects on a fresh session.
             seen['redirect'] = True
+            redirect = MqttClipTransport(mqtt, 'v1', object_ca=certs['ca'])
             with pytest.raises(HttpFailure, match='307'):
-                transport.put(f'https://localhost:{objects.server_port}/redirect', b'test')
+                redirect.put(f'https://localhost:{objects.server_port}/redirect', b'test')
+            redirect.close()
             assert len(seen['puts']) == 2  # redirect was not followed
     finally:
         release.set()

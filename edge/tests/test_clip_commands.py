@@ -4,7 +4,7 @@ import json
 import pytest
 
 from fleetsentinel_ingest.collection_policy import Collector
-from fleetsentinel_ingest.command_service import CommandStore
+from fleetsentinel_ingest.control.commands import CommandStore
 from fleetsentinel_ingest.telemetry_store import TelemetryStore
 
 
@@ -73,8 +73,8 @@ def test_given_one_anomaly_episode_when_multiple_samples_then_one_raw_intent(tmp
 
 
 def test_given_delayed_anomaly_when_dequeued_then_select_sensor_time_clip_with_receive_time_acceptance(tmp_path):
-    from fleetsentinel_ingest.raw_recorder import RawRecorder
-    from fleetsentinel_ingest.raw_store import RawStore
+    from fleetsentinel_ingest.clips.recorder import RawRecorder
+    from fleetsentinel_ingest.clips.store import RawStore
     with TelemetryStore(tmp_path / "edge.sqlite", "v1") as store:
         raw = RawStore(store, tmp_path / "managed", clock_us=lambda: 140000000)
         recorder = RawRecorder(raw)
@@ -94,7 +94,7 @@ def test_given_delayed_anomaly_when_dequeued_then_select_sensor_time_clip_with_r
 
 
 def test_given_two_buffered_incidents_and_repeats_when_focus_is_active_then_two_durable_raw_episodes(tmp_path):
-    from fleetsentinel_ingest.raw_store import RawStore
+    from fleetsentinel_ingest.clips.store import RawStore
     database = tmp_path / "edge.sqlite"
     with TelemetryStore(database, "v1") as store:
         raw = RawStore(store, tmp_path / "managed")
@@ -116,7 +116,7 @@ def test_given_two_buffered_incidents_and_repeats_when_focus_is_active_then_two_
 
 @pytest.mark.parametrize("second_event_us", [75000000, 120000000, 125000000])
 def test_given_event_outside_existing_post_window_when_observed_then_create_its_own_clip(tmp_path, second_event_us):
-    from fleetsentinel_ingest.raw_store import RawStore
+    from fleetsentinel_ingest.clips.store import RawStore
     with TelemetryStore(tmp_path / "edge.sqlite", "v1") as store:
         raw = RawStore(store, tmp_path / "managed")
         collector = Collector(store, raw_store=raw)

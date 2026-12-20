@@ -15,18 +15,19 @@ from google.protobuf.message import DecodeError
 from mcap.records import Channel, Message, Schema
 from mcap.stream_reader import StreamReader
 
-from .incident_signals import CONTEXT_SCHEMAS, SAMPLE_INTERVAL_US, SIGNAL_TOPIC, selected_signal
-from .live_sessions import CAMERAS
-from .mqtt_contract import identity
-from .raw_recorder import RawRecorder, TAIL_BYTES
-from .raw_coverage import video_ranges, scan_camera_ranges
-from .telemetry_codec import encode_signal, protobuf_bytes, protobuf_row
+from fleetsentinel_ingest.agent.worker import BackgroundWorker
+from fleetsentinel_ingest.clips.signals import CONTEXT_SCHEMAS, SAMPLE_INTERVAL_US, SIGNAL_TOPIC, selected_signal
+from fleetsentinel_ingest.live.sessions import CAMERAS
+from fleetsentinel_ingest.mqtt_contract import identity
+from fleetsentinel_ingest.clips.recorder import RawRecorder, TAIL_BYTES
+from fleetsentinel_ingest.clips.coverage import video_ranges, scan_camera_ranges
+from fleetsentinel_ingest.telemetry_codec import encode_signal, protobuf_bytes, protobuf_row
 
 
 def validate_export(command):
     identity(command["command_id"])
     start, end = command["start_us"], command["end_us"]
-    if type(start) is not int or type(end) is not int or not 0 <= start < end or end - start > 60_000_000:
+    if type(start) is not int or type(end) is not int or not 0 <= start < end < 2**63 or end - start > 60_000_000:
         raise ValueError("export window must be positive and at most 60 seconds")
     if command.get("mode") not in ("video", "analysis"):
         raise ValueError("export mode must be video or analysis")
@@ -34,15 +35,14 @@ def validate_export(command):
         raise ValueError("video export needs a known camera")
 
 
-class RawExports:
+class RawExports(BackgroundWorker):
     def __init__(self, raw_store, *, source_context=None, capture_end_us=None):
         self.raw = raw_store
         # Only the selected interval follows the source timeline. Retention
         # and live viewer leases still run on the store's wall clock.
         self.capture_end_us = capture_end_us if capture_end_us is not None else raw_store.clock_us
         self.store, self.db = raw_store.telemetry, raw_store.db
-        self.stop_event = threading.Event()
-        self.thread = None
+        super().__init__("raw-export", timeout=30)
         self.worker_lock = threading.Lock()
         self.source_context = {"perception_source": "unidentified"} | dict(source_context or {})
         with self.store.atomic():
@@ -358,19 +358,7 @@ class RawExports:
         # upload drain open or become an implicit retry after space is freed.
         return any(self.status(r)["state"] not in ("COMPLETED", "REJECTED") for r in requests)
 
-    def start(self):
-        if self.thread:
-            raise RuntimeError("export worker already started")
-        def work():
-            while not self.stop_event.is_set():
-                self.step()
-                self.stop_event.wait(.1)
-        self.thread = threading.Thread(target=work, name="raw-export", daemon=True)
-        self.thread.start()
-
-    def close(self):
-        self.stop_event.set()
-        if self.thread:
-            self.thread.join(timeout=30)
-            if self.thread.is_alive():
-                raise RuntimeError("export worker did not stop")
+    def _work(self):
+        while not self.stop_event.is_set():
+            self.step()
+            self.stop_event.wait(.1)

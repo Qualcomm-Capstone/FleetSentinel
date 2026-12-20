@@ -22,7 +22,8 @@ from fleetsentinel_ingest.collection_policy import Collector, Policy
 from fleetsentinel_ingest.transmission import TransmissionScheduler
 from edge.tests.fake_bridge import FakeBridge
 from fleetsentinel_ingest.mqtt_contract import PROTOBUF_MAGIC, canonical
-from fleetsentinel_ingest.mqtt_runtime import Connection, EdgePump, EdgeRuntime, edge_receive
+from fleetsentinel_ingest.mqtt_runtime import Connection, EdgePump, edge_receive
+from fleetsentinel_ingest.agent.pipeline import EdgeRuntime
 from simulation.services import messaging
 from simulation.services.messaging import ROOT, connect, run, until
 from simulation.services.ingestion import ingestion
@@ -234,8 +235,8 @@ def test_focus_anomaly_capacity_and_invalid_command_over_real_mqtt(broker, tmp_p
         until(lambda: (tick(), collector.policy.version == 1)[1])
         signal = dict(scene_id="test", channel="ms_imu", sensor_time=now * 1000, log_time=now * 1000,
                       values_num={"speed_mps": 1.0}, values_vec={}, values_str={})
-        samples.put(json.dumps({"signal": signal, "anomaly": True}))
-        samples.put(json.dumps(signal | {"channel": "ego_pose"}))
+        samples.put({"signal": signal, "anomaly": True})
+        samples.put(signal | {"channel": "ego_pose"})
         until(lambda: (tick(), runtime.blocked and bool(writes))[1])
         assert collector.policy.focus_until_ms == focus_until
         assert store.pending("history") + store.deferred_history() == 1

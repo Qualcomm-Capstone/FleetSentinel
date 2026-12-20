@@ -1,4 +1,4 @@
-from fleetsentinel_ingest.live_rate import PeerPressure, UplinkRate
+from fleetsentinel_ingest.live.rate import PeerPressure, UplinkRate
 
 
 def test_high_loss_reduces_rate_even_without_remb_and_duplicate_stats_do_not_cut_twice():

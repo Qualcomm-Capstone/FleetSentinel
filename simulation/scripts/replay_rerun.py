@@ -37,8 +37,8 @@ from pyquaternion import Quaternion
 REPO = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(REPO), str(REPO / "edge")]
 
-from fleetsentinel_ingest.incident_signals import SIGNAL_TOPIC
-from fleetsentinel_ingest.live_signals import measurements
+from fleetsentinel_ingest.clips.signals import SIGNAL_TOPIC
+from fleetsentinel_ingest.live.signals import measurements
 from fleetsentinel_ingest.telemetry_codec import decode_protobuf
 from simulation.webots.webots_source import LIDAR_ENCODING, decode_lidar
 
@@ -262,7 +262,7 @@ def main() -> int:
 
             elif topic.startswith("/camera/"):
                 if channel.message_encoding == "application/x-fleetsentinel-bgra-lz4":
-                    from fleetsentinel_ingest.raw_camera import unpack
+                    from fleetsentinel_ingest.clips.camera import unpack
                     picture = rr.Image(np.asarray(unpack(message.data).image().convert("RGB")))
                 else:
                     picture = rr.EncodedImage(contents=message.data,

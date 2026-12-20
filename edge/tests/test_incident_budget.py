@@ -1,8 +1,8 @@
 import pytest
 
-from fleetsentinel_ingest.raw_store import RawStore
-from fleetsentinel_ingest.raw_recorder import RawRecorder
-from fleetsentinel_ingest.raw_exports import RawExports
+from fleetsentinel_ingest.clips.store import RawStore
+from fleetsentinel_ingest.clips.recorder import RawRecorder
+from fleetsentinel_ingest.clips.exports import RawExports
 from fleetsentinel_ingest.telemetry_store import TelemetryStore
 
 

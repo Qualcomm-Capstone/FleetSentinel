@@ -14,7 +14,7 @@ export COMPOSE COMPOSE_ENV_FILES FLEET_ENV_FILE
 .DEFAULT_GOAL := help
 .PHONY: mqtt-test mqtt-integration-test
 mqtt-test: ## MQTT 수집 정책·보존·명령·저장 확인 단위 테스트
-	$(SIM_PYTHON) -m pytest -q edge/tests/test_mqtt_binary.py edge/tests/test_mqtt_collection.py edge/tests/test_mqtt_edge_runtime.py simulation/tests/test_fleet_replay.py simulation/tests/test_nuscenes_stream.py edge/tests/test_transmission.py edge/tests/test_sqlite_storage.py edge/tests/test_clip_mqtt.py edge/tests/test_clip_commands.py edge/tests/test_clip_upload.py edge/tests/test_clip_crash_boundaries.py edge/tests/test_clip_runtime.py edge/tests/test_clip_https.py edge/tests/test_raw_lifecycle.py
+	$(SIM_PYTHON) -m pytest -q edge/tests/test_agent.py edge/tests/test_mqtt_binary.py edge/tests/test_mqtt_collection.py edge/tests/test_mqtt_edge_runtime.py simulation/tests/test_fleet_replay.py simulation/tests/test_nuscenes_stream.py edge/tests/test_transmission.py edge/tests/test_sqlite_storage.py edge/tests/test_clip_mqtt.py edge/tests/test_clip_commands.py edge/tests/test_clip_upload.py edge/tests/test_clip_crash_boundaries.py edge/tests/test_clip_runtime.py edge/tests/test_clip_https.py edge/tests/test_raw_lifecycle.py
 
 mqtt-integration-test: ingestion-build ## 격리된 MQTT/Kafka 컨테이너로 mTLS·ACL·재전송·저장 확인 검증
 	RUN_MQTT_INTEGRATION=1 $(SIM_PYTHON) -m pytest -q edge/tests/test_mqtt_integration.py simulation/tests/test_fleet_replay_integration.py edge/tests/test_clip_mqtt_integration.py

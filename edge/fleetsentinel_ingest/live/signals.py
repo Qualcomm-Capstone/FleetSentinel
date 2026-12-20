@@ -4,7 +4,7 @@ from collections import OrderedDict
 from operator import itemgetter
 import math
 
-from .telemetry_codec import protobuf_row
+from fleetsentinel_ingest.telemetry_codec import protobuf_row
 
 _WINDOW_US = 8_000_000
 _MAX_SAMPLES = 1024

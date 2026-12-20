@@ -7,7 +7,7 @@ before cursor advancement; a crash between those commits can replay one raw fram
 from collections import deque
 import json
 
-from fleetsentinel_ingest.incident_signals import SAMPLE_INTERVAL_US, append_signal, selected_signal
+from fleetsentinel_ingest.clips.signals import SAMPLE_INTERVAL_US, append_signal, selected_signal
 from fleetsentinel_ingest.telemetry_store import CapacityError
 
 

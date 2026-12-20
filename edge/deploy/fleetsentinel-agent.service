@@ -1,0 +1,23 @@
+[Unit]
+Description=FleetSentinel vehicle edge agent
+After=network.target
+
+[Service]
+Type=simple
+User=fleetsentinel
+Group=fleetsentinel
+StateDirectory=fleetsentinel-agent
+RuntimeDirectory=fleetsentinel-agent
+UMask=0077
+ExecStartPre=/opt/fleetsentinel/bin/fleetsentinel-agent validate --service --config /etc/fleetsentinel/agent.toml
+ExecStart=/opt/fleetsentinel/bin/fleetsentinel-agent run --service --config /etc/fleetsentinel/agent.toml
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=100s
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

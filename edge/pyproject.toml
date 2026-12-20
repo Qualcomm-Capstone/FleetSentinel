@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "fleetsentinel-agent"
+version = "0.1.0"
+description = "FleetSentinel vehicle telemetry and media agent"
+requires-python = ">=3.11"
+dependencies = [
+    "paho-mqtt>=2.1,<3",
+    "protobuf>=7.35.1,<8",
+    "mcap>=1.3,<2",
+    "lz4>=4,<5",
+    "Pillow>=10",
+]
+
+[project.optional-dependencies]
+live = ["aiortc==1.14.0", "av==16.1.0", "aiohttp>=3.13.2,<4"]
+legacy = ["grpcio>=1.83,<2"]
+
+[project.scripts]
+fleetsentinel-agent = "fleetsentinel_ingest.agent.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["fleetsentinel_ingest*"]
+namespaces = false
+
+[tool.setuptools.package-data]
+"fleetsentinel_ingest.proto" = ["*.pyi"]

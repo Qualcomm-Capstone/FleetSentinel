@@ -7,8 +7,8 @@ from mcap.reader import make_reader
 
 from simulation.scripts import replay_nuscenes
 from fleetsentinel_ingest.collection_policy import Collector, Policy
-from fleetsentinel_ingest.raw_recorder import RawRecorder
-from fleetsentinel_ingest.raw_store import RawStore
+from fleetsentinel_ingest.clips.recorder import RawRecorder
+from fleetsentinel_ingest.clips.store import RawStore
 from fleetsentinel_ingest.telemetry_store import TelemetryStore
 from edge.tests.test_mqtt_collection import sample
 from simulation.tests.test_nuscenes_stream import Dataset
