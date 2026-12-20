@@ -16,12 +16,13 @@ import json
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "edge"))
+REPO = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(REPO), str(REPO / "edge")]
 
 from nuscenes.nuscenes import NuScenes  # noqa: E402
 
-from fleetsentinel_ingest.mcap_writer import write_scene_mcap  # noqa: E402
-from fleetsentinel_ingest.nuscenes_source import extract_scene  # noqa: E402
+from simulation.nuscenes.mcap_writer import write_scene_mcap  # noqa: E402
+from simulation.nuscenes.nuscenes_source import extract_scene  # noqa: E402
 
 
 def main() -> int:

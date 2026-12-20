@@ -23,6 +23,6 @@ pyquaternion==0.9.9  # Webots/Rerun sensor transforms
 # 수집 게이트웨이 경로. grpcio는 Java grpc-java와 버전 계열이 다르다(와이어는 무관).
 grpcio==1.83.0
 grpcio-tools==1.83.0   # ingest.proto → Python 스텁 재생성용
-confluent-kafka==2.15.0  # verify_kafka.py — 적재분을 직접 꺼내 계약과 대조
+confluent-kafka==2.15.0  # 로컬 Kafka 토픽 생성 및 수집 계약 검증
 paho-mqtt==2.1.0        # opt-in MQTT 5 telemetry and command path
-boto3==1.43.93         # opt-in raw pipeline: independent S3 object verification
+boto3==1.43.93         # MinIO client for the local demo

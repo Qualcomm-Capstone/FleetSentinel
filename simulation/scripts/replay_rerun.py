@@ -34,12 +34,13 @@ from mcap.records import Metadata
 from mcap.stream_reader import StreamReader
 from pyquaternion import Quaternion
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "edge"))
+REPO = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(REPO), str(REPO / "edge")]
 
 from fleetsentinel_ingest.incident_signals import SIGNAL_TOPIC
 from fleetsentinel_ingest.live_signals import measurements
 from fleetsentinel_ingest.telemetry_codec import decode_protobuf
-from fleetsentinel_ingest.webots_source import LIDAR_ENCODING, decode_lidar
+from simulation.webots.webots_source import LIDAR_ENCODING, decode_lidar
 
 # nuScenes 카테고리 → 색. 상위 분류 기준으로 묶는다.
 CATEGORY_COLORS: Dict[str, List[int]] = {

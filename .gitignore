@@ -43,6 +43,9 @@ __pycache__/
 /data/
 /infra/data/
 nuscenes/
+!/simulation/nuscenes/
+/simulation/nuscenes/*
+!/simulation/nuscenes/*.py
 warehouse/
 *.mcap
 *.rrd
@@ -89,3 +92,8 @@ evidence/
 !/docs/fleetsentinel-architecture.png
 /docs/**/*.html
 /docs/**/*-experiments.md
+
+# Temporary experiments and local measurements
+/.experiments/
+/scripts/flink_validation/
+/scripts/verify-steady.py

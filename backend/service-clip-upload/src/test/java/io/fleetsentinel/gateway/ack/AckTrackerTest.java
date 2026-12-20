@@ -11,7 +11,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 
 /**
- * {@code tests/test_shipping.py}의 AckTracker 케이스를 옮긴 것이다.
+ * {@code edge/tests/test_shipping.py}의 AckTracker 케이스를 옮긴 것이다.
  * 두 구현이 같은 계약을 지켜야 재생기에서 검증한 결과가 게이트웨이에도 적용된다.
  */
 class AckTrackerTest {

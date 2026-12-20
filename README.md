@@ -57,7 +57,7 @@ Qualcomm 기업 연계 캡스톤 [AutoNotify](https://github.com/Qualcomm-Capsto
 |---|---|
 | [edge](edge/) | 차량 수집기, MQTT 전송, 클립 업로드, 라이브 송출 |
 | [simulation](simulation/) | Webots 시뮬레이션, nuScenes 재생, 관제 명령 처리 |
-| [tests](tests/) | 차량 수집기 단위 테스트와 MQTT·WebRTC·Webots 통합 테스트 |
+| [edge/tests](edge/tests/) · [simulation/tests](simulation/tests/) | 차량 수집기 단위 테스트와 MQTT·WebRTC·Webots 통합 테스트 |
 | [service-signaling](backend/service-signaling/) | 차량과 브라우저 간 SDP 및 ICE 후보 교환 |
 | [service-telemetry-ingestion](backend/service-telemetry-ingestion/) | MQTT 배치 검증, Kafka 기록, 저장 ACK 전송 |
 | [service-clip-upload](backend/service-clip-upload/) | 클립 업로드 제어, PostgreSQL 작업 관리, 기존 gRPC 수집 |
@@ -97,7 +97,7 @@ make simulator-live
 
 `make simulator-live`는 Spring 시그널링과 임시 coturn을 함께 시작합니다. 기본적으로 직접 연결을 시도하며, `LIVE_UPLINK_BPS=2000000 make simulator-live`로 실행하면 같은 카메라를 두 번째 브라우저에서 열 때 MediaMTX 전환을 확인할 수 있습니다. Chrome과 Docker가 있으면 `make live-routing-test`로 데이터셋 없이 직접 연결, 강제 TURN, 중계 전환을 검증합니다.
 
-같은 카메라의 같은 화질을 보는 시청자끼리 H.264 인코딩 결과를 공유합니다. 한 연결만 느려지면 해당 시청자에게 저화질 영상을 보내고, 같은 카메라의 두 연결 이상에서 혼잡이 지속되면 MediaMTX로 전환합니다. `make live-cpu-test`로 [시청자 수에 따른 CPU와 재생 FPS](simulation/README.md#카메라별-h264-공유-인코딩)를 측정할 수 있습니다. `make live-congestion-test`로 [송신 대역폭 제한 실험](simulation/README.md#공유-업링크-제한-실험)을 실행할 수 있습니다.
+같은 카메라의 같은 화질을 보는 시청자끼리 H.264 인코딩 결과를 공유합니다. 한 연결만 느려지면 해당 시청자에게 저화질 영상을 보내고, 같은 카메라의 두 연결 이상에서 혼잡이 지속되면 MediaMTX로 전환합니다.
 
 별도의 로컬 coturn을 지정하려면 새 임시 비밀값을 생성해 같은 셸에서 다음 명령을 실행합니다. 테스트 후 `docker compose --env-file /dev/null -p fleet-live -f infra/live-media-compose.yml --profile turn down`으로 종료합니다.
 

@@ -9,7 +9,7 @@ Ctrl-C stops only this launcher's services. Saved objects live for this session.
 import asyncio
 import argparse
 import shutil
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -26,10 +26,10 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(REPO), str(REPO / "edge")]
 
 from fleetsentinel_ingest.live_control import LIVE_TOPICS, LiveControl
-from tests.spring_ingestion import ingestion
-from tests.live_services import signaling, start_media_ui, start_turn
-from tests.test_mqtt_integration import ROOT, broker, kafka, connect
-from tests.webots_raw_pipeline_support import clip_services, port
+from simulation.services.ingestion import ingestion
+from simulation.services.live import signaling, start_media_ui, start_turn
+from simulation.services.messaging import ROOT, broker, kafka, connect, free_port
+from simulation.services.clips import clip_services
 
 
 PAGE = """<!doctype html><html lang="ko"><meta charset="utf-8">
@@ -61,6 +61,8 @@ setInterval(update,1000);update();</script></html>"""
 async def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--node', default=shutil.which('node'), help='Node >=20.19 or >=22.12 executable')
+    parser.add_argument('--state-dir', type=Path, default=ROOT / 'data/live-demo',
+                        help='directory for local demo sessions and current.json')
     args = parser.parse_args()
     if not args.node:
         parser.error('Node.js is required')
@@ -69,10 +71,10 @@ async def main():
     if not (major == 20 and minor >= 19 or major == 22 and minor >= 12 or major >= 24):
         parser.error(f'Node {version} is unsupported by Vite; specify --node with a supported executable')
     ident = uuid.uuid4().hex[:12]
-    work = ROOT / 'data/live-demo' / ident
+    work = args.state_dir.resolve() / ident
     work.mkdir(parents=True)
     (work / 'pid').write_text(str(os.getpid()))
-    control_port, media_port, api_port, udp_port, ui_port = [port() for _ in range(5)]
+    control_port, media_port, api_port, udp_port, ui_port = [free_port() for _ in range(5)]
     media_url, ui_url = f'http://127.0.0.1:{media_port}', f'http://127.0.0.1:{ui_port}'
     stop = threading.Event()
     start = threading.Event()
@@ -81,11 +83,10 @@ async def main():
     for sig in (signal.SIGINT, signal.SIGTERM):
         asyncio.get_running_loop().add_signal_handler(sig, stopped.set)
     with ExitStack() as resources:
-        mqtt = resources.enter_context(contextmanager(broker.__wrapped__)(work))
-        bootstrap = resources.enter_context(contextmanager(kafka.__wrapped__)())
+        mqtt = resources.enter_context(broker(work))
+        bootstrap = resources.enter_context(kafka())
         services = resources.enter_context(clip_services(broker=mqtt, bootstrap=bootstrap,
-            topic='telemetry.records', vehicle='vehicle-1', tmp_path=work, evidence_dir=work,
-            run_id=ident, raw_report=dict(files=[], cleanup_errors=[])))
+            tmp_path=work, run_id=ident))
         resources.enter_context(ingestion(mqtt, bootstrap, work))
         operator = connect(mqtt, 'command-service', LIVE_TOPICS)
         resources.callback(operator.close)
@@ -201,7 +202,7 @@ async def main():
             else:
                 raise RuntimeError('viewer startup failed')
         url = f'http://127.0.0.1:{control_port}/'
-        (ROOT / 'data/live-demo/current.json').write_text(json.dumps(dict(url=url, ui_url=ui_url, work=str(work), pid=os.getpid(), containers=services.containers + [container, mqtt[2]])))
+        (work.parent / 'current.json').write_text(json.dumps(dict(url=url, ui_url=ui_url, work=str(work), pid=os.getpid(), containers=services.containers + [container, mqtt[2]])))
         print('DEMO_READY ' + url, flush=True)
         try:
             await stopped.wait()

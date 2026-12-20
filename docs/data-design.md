@@ -265,7 +265,7 @@ flowchart TD
 ### 3.3 동시 재생 스트림
 
 다중 차량 재생은 nuScenes 장면에 가상 `vehicle_id`를 부여한다. N은 두 원천 차량의 기록을
-재사용해 만든 **동시 재생 스트림 수**다. [다중 차량 재생 코드](../edge/fleetsentinel_ingest/fleet_replay.py)
+재사용해 만든 **동시 재생 스트림 수**다. [다중 차량 재생 코드](../simulation/fleet_replay.py)
 
 ### 3.4 Webots 시뮬레이션
 
@@ -273,7 +273,7 @@ Webots 데모는 카메라 6대(각 12 Hz), 32채널 LiDAR 1대(20 Hz), 레이�
 시뮬레이션 시각으로 기록한다. 카메라 기본 인코딩은 프레임별 BGRA/LZ4다. LiDAR는
 `x/y/z`와 레이어, 점별 시각을 저장하고 레이더는 거리·방위각·방사 속도·수신 전력을 보존한다.
 센서가 제공하지 않는 LiDAR 반사 강도나 레이더의 3차원 속도 성분은 생성하지 않는다.
-[Webots 센서 구성](../simulation/README.md#webots-nuscenes-기준-센서-구성) · [센서 인코딩](../edge/fleetsentinel_ingest/webots_source.py)
+[Webots 센서 구성](../simulation/README.md#webots-nuscenes-기준-센서-구성) · [센서 인코딩](../simulation/webots/webots_source.py)
 
 ---
 
@@ -282,7 +282,7 @@ Webots 데모는 카메라 6대(각 12 Hz), 32채널 LiDAR 1대(20 Hz), 레이�
 기존 v1.0-mini 10장면의 관측 수와 원시 센서 파일 크기를 기록했다.
 재현에는 v1.0-mini 메타데이터와 해당 센서 파일, CAN bus 확장이 필요하다.
 원시 센서·객체는 장면 스팬 합 **196.5초**, 신호는 **199.5초**를 기준으로 계산했다.
-KiB = 1,024 B, MiB = 1,024 KiB다. [측정 스크립트](../simulation/scripts/measure_dataset.py)
+KiB = 1,024 B, MiB = 1,024 KiB다.
 
 ### 4.1 원시 센서: 12채널, 25.89 MiB/s
 
@@ -306,7 +306,7 @@ LiDAR 한 채널이 원시 데이터 크기의 약 절반을 차지한다.
 - **카메라 6채널:** 11.8~11.9 Hz, 평균 157.8~183.2 KiB/파일. 전방·후방과 각각의 좌우 채널.
 - **레이더 5채널:** 13.4~13.7 Hz, 평균 5.4~9.1 KiB/파일. 전방·좌우 전후방 채널.
 
-전체 발생량은 **158.8 파일/s**다. 상세 채널별 수치는 [측정 스크립트](../simulation/scripts/measure_dataset.py)로 확인한다.
+전체 발생량은 **158.8 파일/s**다.
 
 </details>
 
@@ -437,7 +437,7 @@ nuScenes의 `vehicle_monitor.vehicle_speed`는 km/h, `brake`는 bar, `steering`�
 운행 판단은 `fleet_status`의 `speed_mps`, `mission_active`, `planned_stop`,
 `sensor_healthy`를 사용한다. Webots는 시나리오 상태에서 이 값을 만들고 조향·제동 지령을
 함께 남긴다. nuScenes CAN의 `vehicle_monitor`는 원천의 계측 신호이며 임무·센서 건전성 값은
-합성하지 않는다. [Webots 신호 생성](../edge/fleetsentinel_ingest/webots_source.py) ·
+합성하지 않는다. [Webots 신호 생성](../simulation/webots/webots_source.py) ·
 [운행 경보 판정](../flink-pipeline/src/main/java/io/fleetsentinel/pipeline/alert/VehicleMonitorFunction.java)
 
 ### 5.2 객체 메타데이터 `PerceptionObject`
@@ -458,7 +458,7 @@ nuScenes의 `vehicle_monitor.vehicle_speed`는 km/h, `brake`는 bar, `steering`�
 
 박스에는 지도 지역 식별자가 없다. 현재 Flink는 박스의 로컬 중심을 그대로 적재하며
 ClickHouse 객체 행의 `lat`·`lon`은 NULL로 남긴다.
-[nuScenes 주석 변환](../edge/fleetsentinel_ingest/nuscenes_player.py) ·
+[nuScenes 주석 변환](../simulation/nuscenes/nuscenes_player.py) ·
 [Flink 디코더](../flink-pipeline/src/main/java/io/fleetsentinel/pipeline/transform/DecodeFunction.java)
 
 ### 5.3 원시 로그 참조 `SegmentRef`
@@ -514,8 +514,7 @@ Flink 저장 잡은 Kafka 헤더와 형식을 검증한 뒤 `kind`에 맞춰 Pro
 
 스키마에는 `SINK_WRITE_FAILURE`도 정의되어 있다. 현재 ClickHouse 배치 쓰기에서 오류가
 발생하면 저장 잡이 실패하고 체크포인트에서 복구한다. 서버의 클립 무결성 오류는 업로드 작업 상태에서 확인한다. [DLQ 직렬화](../flink-pipeline/src/main/java/io/fleetsentinel/pipeline/DlqSerializationSchema.java) ·
-[ClickHouse 쓰기](../flink-pipeline/src/main/java/io/fleetsentinel/pipeline/sink/ClickHouseSink.java) ·
-[DLQ 확인 스크립트](../simulation/scripts/verify_kafka.py)
+[ClickHouse 쓰기](../flink-pipeline/src/main/java/io/fleetsentinel/pipeline/sink/ClickHouseSink.java)
 
 ---
 
@@ -533,7 +532,7 @@ Flink 저장 잡은 Kafka 헤더와 형식을 검증한 뒤 `kind`에 맞춰 Pro
 MCAP 메시지의 시각은 ns 단위이므로 원본 기록기는 관측 시각을 1,000배 해 기록한다.
 nuScenes의 차량 신호와 물리 파일은 관측별 시각을 유지하고 객체에는 키프레임 시각을 적용한다.
 별도 시계를 비교해 지연을 계산하려면 차량과 서버의 동기화 및 각 필드가 담는 시계 종류를 확인한다.
-[nuScenes 재생 시간축](../edge/fleetsentinel_ingest/nuscenes_runtime.py) ·
+[nuScenes 재생 시간축](../simulation/nuscenes/nuscenes_runtime.py) ·
 [MCAP 기록기](../edge/fleetsentinel_ingest/raw_recorder.py)
 
 ### 6.2 지연 이력과 현재 상태
@@ -548,7 +547,7 @@ Webots 데모는 실행 시작 시각에 시뮬레이션 경과 시간을 더해
 획득 벽시계 시각은 라이브의 전송 지연 계산에 별도로 쓸 수 있다.
 [Flink 실시간 필터](../flink-pipeline/src/main/java/io/fleetsentinel/pipeline/model/Decoded.java) ·
 [최신 위치 조회](../backend/service-api/src/main/java/io/fleetsentinel/api/query/TelemetrySql.java) ·
-[Webots 기록 시간축](../edge/fleetsentinel_ingest/webots_runtime.py)
+[Webots 기록 시간축](../simulation/webots/webots_runtime.py)
 
 ---
 
@@ -562,7 +561,7 @@ nuScenes의 `ego_pose.translation`은 지역 지도의 로컬 미터 좌표다. 
 `coordinate_reference=wgs84`인 `ego_pose`의 `values_num.lat`·`lon`을 범위 확인 후 사용한다.
 두 경로 모두 지도 좌표가 없거나 변환이 실패하면 원천 신호를 보존하고 지도 컬럼을 NULL로 둔다.
 GeoJSON의 위치 배열 순서는 `[lon, lat]`다.
-[원점 정의](../edge/fleetsentinel_ingest/geo.py) ·
+[원점 정의](../simulation/nuscenes/geo.py) ·
 [Flink 좌표 변환](../flink-pipeline/src/main/java/io/fleetsentinel/pipeline/geo/SignalPosition.java)
 
 ### 7.2 센서 좌표에서 차량·지도 좌표로
@@ -579,7 +578,7 @@ flowchart LR
 적용한다. 카메라에 투영할 때는 지도 좌표에서 카메라 좌표로 역변환한 뒤 초점거리·주점을 담은
 3×3 내부 파라미터를 적용한다. MCAP는 원천별 센서 프레임과 캘리브레이션을 함께 보존한다.
 Webots 센서와 차량의 기본 프레임은 FLU(전방·좌측·상방)이며 카메라의 광학 프레임은
-RDF(우측·하방·전방)로 기록한다. [Webots 캘리브레이션](../edge/fleetsentinel_ingest/webots_source.py)
+RDF(우측·하방·전방)로 기록한다. [Webots 캘리브레이션](../simulation/webots/webots_source.py)
 
 ---
 
@@ -692,8 +691,8 @@ nuScenes 실시간 재생은 위치·자세·속도·가속·IMU·조향·제동
 원본 MCAP에 채널별 최대 약 20 Hz로 기록하고 급제동 시작 관측을 별도로 남긴다.
 Webots 원본의 `/signals/*`에는 위치·IMU·차량 상태를 JSON으로 적재하고 조향·제동 지령도 남긴다.
 분석 파일은 원본에 이미 포함된 메시지와 선택한 SQLite 관측을 그대로 관측 시각에 배치한다.
-[nuScenes 원본 신호](../edge/fleetsentinel_ingest/nuscenes_runtime.py) ·
-[Webots 원본 신호](../edge/fleetsentinel_ingest/webots_runtime.py)
+[nuScenes 원본 신호](../simulation/nuscenes/nuscenes_runtime.py) ·
+[Webots 원본 신호](../simulation/webots/webots_runtime.py)
 
 라이브 경로는 WebRTC H.264다. 저장 MCAP의 카메라는 nuScenes의 JPEG 또는 Webots의
 프레임별 BGRA/LZ4 같은 원천 인코딩을 유지한다. 화면은 표시 프레임의 촬영 시각 이전 또는 같은
@@ -716,10 +715,7 @@ Python과 Flink의 변환 결과를 624개 좌표에서 대조했다.
 
 ### 10.2 원시 센서 파일 수
 
-`verify_mcap.py`의 오프라인 변환본 검증에서 scene-0061·0103·0553의 키프레임과 스윕
-**총 9,197개 파일**이 원천 `sample_data`의 메시지 수와 일치했다. 검증 스크립트는 MCAP의
-인덱스, 중간 구간 읽기, 카메라 JPEG 매직도 검사한다.
-[오프라인 MCAP 검증 코드](../simulation/scripts/verify_mcap.py)
+변환 전후의 파일 수는 센서별로 비교한다. MCAP에 담긴 키프레임과 스윕의 합이 원천 `sample_data`의 메시지 수와 일치해야 한다. [MCAP 변환 코드](../simulation/nuscenes/mcap_writer.py)에서 센서별 기록 방식을 확인할 수 있다.
 
 ### 10.3 박스 축과 점 개수
 

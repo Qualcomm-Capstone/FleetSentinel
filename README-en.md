@@ -57,7 +57,7 @@ After an unexpected stop, for example, the operator can review speed and steerin
 |---|---|
 | [edge](edge/) | Vehicle collection, MQTT delivery, clip uploads and live video |
 | [simulation](simulation/) | Webots simulation, nuScenes replay, and fleet commands |
-| [tests](tests/) | Edge unit tests and MQTT, WebRTC, and Webots integration tests |
+| [edge/tests](edge/tests/) · [simulation/tests](simulation/tests/) | Edge unit tests and MQTT, WebRTC, and Webots integration tests |
 | [service-signaling](backend/service-signaling/) | SDP and ICE candidate exchange between vehicles and browsers |
 | [service-telemetry-ingestion](backend/service-telemetry-ingestion/) | MQTT batch validation, Kafka publishing and storage acknowledgments |
 | [service-clip-upload](backend/service-clip-upload/) | Clip uploads, PostgreSQL job tracking, and legacy gRPC ingestion |
@@ -97,7 +97,7 @@ Open the URL printed after `DEMO_READY`. Select **Webots 주행 시작** to star
 
 `make simulator-live` starts Spring signaling and an ephemeral coturn container. Use `LIVE_UPLINK_BPS=2000000 make simulator-live` and open the same camera in two browsers to trigger MediaMTX handover. With Chrome and Docker, `make live-routing-test` checks P2P, forced TURN and handover without a dataset.
 
-Viewers of the same camera share one H.264 encoder per active quality level. A slow peer can move to a lower resolution independently. Sustained congestion on at least two peers of that camera triggers a switch to MediaMTX. Run `make live-cpu-test` to measure Python process CPU, encode rate and browser FPS for one to three viewers. Run `make live-congestion-test` to limit the shared uplink while both viewers stay connected.
+Viewers of the same camera share one H.264 encoder per active quality level. A slow peer can move to a lower resolution independently. Sustained congestion on at least two peers of that camera triggers a switch to MediaMTX.
 
 To provide a separate local coturn instance, generate a temporary secret and run the commands below in one shell. Stop the instance with `docker compose --env-file /dev/null -p fleet-live -f infra/live-media-compose.yml --profile turn down`.
 

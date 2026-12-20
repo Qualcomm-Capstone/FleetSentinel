@@ -3,4 +3,3 @@ aiortc==1.14.0
 av==16.1.0
 aiohttp==3.13.2
 playwright==1.56.0
-psutil==7.0.0

@@ -23,13 +23,14 @@ if __name__ == "__main__":
     # Set this before nuScenes or a transitive import initializes NumPy.
     os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "edge"))
+REPO = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(REPO), str(REPO / "edge")]
 
 from fleetsentinel_ingest.collection_policy import Collector, Policy
-from fleetsentinel_ingest.fleet_replay import drained
+from simulation.fleet_replay import drained
 from fleetsentinel_ingest.mqtt_runtime import Connection, EdgeRuntime
-from fleetsentinel_ingest.nuscenes_player import iter_scene_events, open_sensor_files, scene_calibration
-from fleetsentinel_ingest.nuscenes_runtime import SceneReplay
+from simulation.nuscenes.nuscenes_player import iter_scene_events, open_sensor_files, scene_calibration
+from simulation.nuscenes.nuscenes_runtime import SceneReplay
 from fleetsentinel_ingest.raw_recorder import RawRecorder
 from fleetsentinel_ingest.raw_store import RawStore
 from fleetsentinel_ingest.telemetry_store import TelemetryStore

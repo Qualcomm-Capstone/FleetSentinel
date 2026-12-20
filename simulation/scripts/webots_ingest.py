@@ -10,10 +10,11 @@ import subprocess
 import sys
 import uuid
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "edge"))
+REPO = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(REPO), str(REPO / "edge")]
 from fleetsentinel_ingest.mqtt_contract import identity
-from fleetsentinel_ingest.webots_source import Scenario
-from fleetsentinel_ingest.webots_rig import make_world
+from simulation.webots.webots_source import Scenario
+from simulation.webots.webots_rig import make_world
 
 
 def positive(value):
@@ -87,7 +88,7 @@ def main(argv=None):
             if not args.run_id:
                 raise ValueError("controller must be started by the launcher")
             sys.path.insert(0, str(contents / "lib/controller/python"))
-            from fleetsentinel_ingest.webots_runtime import run_controller
+            from simulation.webots.webots_runtime import run_controller
             return run_controller(args)
         return launch(args, scenario, contents, list(sys.argv[1:] if argv is None else argv))
     except KeyboardInterrupt:

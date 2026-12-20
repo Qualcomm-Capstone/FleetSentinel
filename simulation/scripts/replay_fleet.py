@@ -17,10 +17,11 @@ import queue
 import sys
 import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "edge"))
+REPO = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(REPO), str(REPO / "edge")]
 
 from fleetsentinel_ingest.collection_policy import Collector, Policy
-from fleetsentinel_ingest.fleet_replay import ReplayFeed, assign_vehicles, drained
+from simulation.fleet_replay import ReplayFeed, assign_vehicles, drained
 from fleetsentinel_ingest.mqtt_runtime import Connection, EdgeRuntime
 from fleetsentinel_ingest.telemetry_store import TelemetryStore
 
@@ -35,7 +36,7 @@ def seconds(value):
 def load_scenes(args):
     from nuscenes.nuscenes import NuScenes
     from nuscenes.can_bus.can_bus_api import NuScenesCanBus
-    from fleetsentinel_ingest.nuscenes_source import extract_native_signals
+    from simulation.nuscenes.nuscenes_source import extract_native_signals
 
     nusc = NuScenes(version=args.version, dataroot=str(args.dataroot), verbose=False)
     available = {scene["name"]: scene for scene in nusc.scene}

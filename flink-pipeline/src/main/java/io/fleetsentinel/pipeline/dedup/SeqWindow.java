@@ -4,7 +4,7 @@ import java.io.Serializable;
 import java.util.Arrays;
 
 /**
- * 차량 하나의 seq 슬라이딩 윈도우 비트맵. 차량 쪽 dedup.py 의 SeqDedup 을 옮긴 것이다.
+ * 차량 하나의 seq 슬라이딩 윈도우 비트맵.
  *
  * 본 적 있는 seq 를 전부 기억하면 상태가 데이터 양에 비례해 늘어난다 — 실측 124.8 GB다.
  * 최근 W개만 비트로 들고 있으면 차량당 W/8 바이트로 고정된다(W=4096이면 512 B).

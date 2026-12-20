@@ -28,19 +28,20 @@ import time
 from pathlib import Path
 from typing import Any, List
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "edge"))
+REPO = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(REPO), str(REPO / "edge")]
 
 from fleetsentinel_ingest.grpc_transport import (  # noqa: E402
     KIND_PERCEPTION,
     GrpcTransport,
     load_credentials,
 )
-from fleetsentinel_ingest.nuscenes_source import (  # noqa: E402
+from simulation.nuscenes.nuscenes_source import (  # noqa: E402
     extract_native_signals,
     extract_scene,
 )
 from fleetsentinel_ingest.shipping import WalShipper  # noqa: E402
-from fleetsentinel_ingest.signal_encoding import signal_row as _signal_row  # noqa: E402
+from simulation.signal_encoding import signal_row as _signal_row  # noqa: E402
 from fleetsentinel_ingest.telemetry_codec import encode_perception, encode_signal  # noqa: E402
 from fleetsentinel_ingest.wal import KIND_SIGNAL, Wal  # noqa: E402
 
