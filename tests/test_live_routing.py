@@ -38,15 +38,17 @@ def test_forced_turn(broker, tmp_path, monkeypatch):
 
 
 @pytest.mark.skipif(os.getenv("RUN_LIVE_CONGESTION") != "1", reason="explicit shared uplink gate")
-def test_shared_uplink_congestion(broker, tmp_path, monkeypatch):
+@pytest.mark.parametrize(("duration", "blackout"), [(None, False), (1, False), (2, False), (2, True)],
+                         ids=["continuous", "brief-1s", "brief-2s", "blackout-2s"])
+def test_shared_uplink_congestion(broker, tmp_path, monkeypatch, duration, blackout):
     from tests.live_uplink import Uplink
 
     uplink = Uplink()
     uplink.install(monkeypatch)
-    asyncio.run(scenario(broker, tmp_path, False, uplink))
+    asyncio.run(scenario(broker, tmp_path, False, uplink, duration, blackout))
 
 
-async def scenario(broker, work, force_turn, uplink=None):
+async def scenario(broker, work, force_turn, uplink=None, duration=None, blackout=False):
     from playwright.async_api import async_playwright
     ident = secrets.token_hex(6)
     control_port, media_port, api_port, udp_port, ui_port = [port() for _ in range(5)]
@@ -60,7 +62,7 @@ async def scenario(broker, work, force_turn, uplink=None):
         media_url = f"http://127.0.0.1:{media_port}"
         control = LiveControl(work / "views.sqlite", operator, media_url, signaling=signal, uplink_bps=6_000_000 if uplink else 2_000_000)
         store = resources.enter_context(TelemetryStore(work / "edge.sqlite", "vehicle-1"))
-        live = LiveEdge(store, media_url, signaling_url=signal.url)
+        live = LiveEdge(store, media_url, publish=vehicle.publish, signaling_url=signal.url)
         collector = Collector(store, live_edge=live)
         pump = EdgePump(store, vehicle.publish)
         image = io.BytesIO()
@@ -81,7 +83,8 @@ async def scenario(broker, work, force_turn, uplink=None):
 
         start_media_ui(resources, work, shutil.which("node"), ident,
                        control_port, media_port, api_port, udp_port, ui_port)
-        runner = web.AppRunner(control.app(), access_log=None)
+        # Do not wait for a full viewer lease when Chrome leaves SSE open at teardown.
+        runner = web.AppRunner(control.app(), access_log=None, shutdown_timeout=2)
         await runner.setup()
         await web.TCPSite(runner, "127.0.0.1", control_port).start()
         live.start()
@@ -93,7 +96,14 @@ async def scenario(broker, work, force_turn, uplink=None):
 
                 async def start():
                     page = await browser.new_page()
-                    await page.add_init_script("""window.RTCPeerConnection = class extends RTCPeerConnection {
+                    await page.add_init_script("""window.routes = [];
+                    window.EventSource = class extends EventSource {
+                        constructor(url) {
+                            super(url);
+                            this.addEventListener("route_changed", () => window.routes.push(performance.now()));
+                        }
+                    };
+                    window.RTCPeerConnection = class extends RTCPeerConnection {
                         constructor(config) {
                             super({...config, iceTransportPolicy:POLICY});
                             window.testPc = this;
@@ -117,7 +127,11 @@ async def scenario(broker, work, force_turn, uplink=None):
                 if uplink:
                     second = await start()
                     await picture(second, "P2P")
-                    await check_uplink(live, control, uplink, first, second, picture)
+                    receive = control.receive
+                    try:
+                        await check_uplink(live, control, uplink, first, second, picture, duration, blackout)
+                    finally:
+                        control.receive = receive
                 elif not force_turn:
                     # A dead connection must negotiate a fresh ICE session on the same lease.
                     await first.evaluate("window.original = window.testPc; window.original.close()")
@@ -151,13 +165,14 @@ async def scenario(broker, work, force_turn, uplink=None):
             await runner.cleanup()
 
 
-async def check_uplink(live, control, uplink, first, second, picture):
+async def check_uplink(live, control, uplink, first, second, picture, duration, blackout):
     pages = (first, second)
 
     def relay_active():
-        return control.sessions.db.execute(
+        channel = control.sessions.db.execute(
             "SELECT relay FROM live_channels WHERE vehicle=? AND camera=?",
-            ("vehicle-1", "CAM_FRONT")).fetchone()[0]
+            ("vehicle-1", "CAM_FRONT")).fetchone()
+        return bool(channel and channel[0])
 
     # Both viewers fit the 6 Mbps budget. No join, camera change or configuration
     # update occurs after this point, only the shared datagram rate changes.
@@ -165,24 +180,64 @@ async def check_uplink(live, control, uplink, first, second, picture):
     await asyncio.sleep(10)
     assert len(live.publishers) == 2 and not relay_active()
     assert (uplink.sent - before) * 8 / 10 > 1_100_000
+    decisions = []
+    alerts = []
+    receive = control.receive
+
+    def track(topic, payload):
+        if topic.endswith("/live/congestion"):
+            alerts.append(time.monotonic())
+        old = relay_active()
+        receive(topic, payload)
+        if not old and relay_active():
+            decisions.append((time.monotonic(), topic))
+
+    control.receive = track
     limited = time.monotonic()
+    uplink.blackout = blackout
     uplink.bps = 1_100_000
-    switch = None
-    for _ in range(100):
-        await asyncio.sleep(.5)
-        if not switch and relay_active():
-            switch = time.monotonic()
-        if switch and list(live.publishers) == [("CAM_FRONT", None)]:
-            break
-    assert switch and switch - limited >= 10
-    assert uplink.dropped > 0
-    assert list(live.publishers) == [("CAM_FRONT", None)]
-    for page in pages:
-        await picture(page, "MediaMTX")
-    migrated = time.monotonic()
+    if duration:
+        await asyncio.sleep(duration)
+        uplink.bps = 0
+        uplink.blackout = False
+        await asyncio.sleep(12)
+        print(f"{duration}s limit, blackout={blackout}, dropped={uplink.dropped}, decisions={decisions}")
+        assert uplink.dropped > 0
+        assert not alerts and not decisions and not relay_active()
+        for page in pages:
+            assert not await page.evaluate("window.routes.length")
+            await picture(page, "P2P")
+    else:
+        samples = []
+        for tick in range(100):
+            await asyncio.sleep(.1)
+            if decisions:
+                break
+            if tick % 10 == 9:
+                with live.health_lock:
+                    samples.append([(round(h.ratio, 2), len(h.cuts), bool(h.probe), h.level(time.monotonic()))
+                                    for h in live.pressure.values()])
+        print(f"decision={[(round(t-limited,2), topic) for t,topic in decisions]}, dropped={uplink.dropped}", flush=True)
+        assert uplink.dropped > 0 and len(decisions) == 1, samples
+        switch, topic = decisions[0]
+        # The periodic report can race the alert at a live_sync boundary.
+        assert topic.endswith(("/live/congestion", "/reported"))
+        for _ in range(160):
+            await asyncio.sleep(.1)
+            if list(live.publishers) == [("CAM_FRONT", None)]:
+                break
+        assert list(live.publishers) == [("CAM_FRONT", None)]
+        assert alerts and alerts[0] - limited < 10
+        for page in pages:
+            assert await page.evaluate("window.routes.length") > 0
+            await picture(page, "MediaMTX")
+        migrated = time.monotonic()
+        print(f"Shared uplink {uplink.bps} bps, {uplink.dropped} bytes dropped, "
+              f"decision {switch-limited:.2f}s, both viewers on MediaMTX {migrated-limited:.2f}s", flush=True)
     before = [int(await page.get_by_test_id("live-metrics").get_attribute("data-frames")) for page in pages]
     await asyncio.sleep(8)
+    if duration:
+        assert not alerts and not decisions and not relay_active()
+        assert len(live.publishers) == 2
     for page, count in zip(pages, before):
         assert int(await page.get_by_test_id("live-metrics").get_attribute("data-frames")) > count + 7
-    print(f"Shared uplink {uplink.bps} bps, {uplink.dropped} bytes dropped, "
-          f"decision {switch-limited:.1f}s, both viewers on MediaMTX {migrated-limited:.1f}s")

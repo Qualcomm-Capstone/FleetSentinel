@@ -25,6 +25,7 @@ class Uplink:
 
     def __init__(self):
         self.bps = 0
+        self.blackout = False
         self.queue = deque()
         self.sent = self.dropped = self.offered = 0
         self.running = False
@@ -51,13 +52,16 @@ class Uplink:
             if not data or data[0] >> 6 != 2:  # Do not shape ICE/DTLS setup.
                 return await original(connection, data, component)
             self.offered += len(data)
-            if not self.bps:
+            if self.blackout:
+                self.dropped += len(data)
+                return
+            if not self.bps and not self.queue:
                 await original(connection, data, component)
                 self.sent += len(data)
                 return
             now = time.monotonic()
             tail = self.queue[-1][0] if self.queue else now
-            due = max(tail, now) + 8 * len(data) / self.bps
+            due = max(tail, now) + (8 * len(data) / self.bps if self.bps else 0)
             if due - now > .55:
                 self.dropped += len(data)
                 return
