@@ -49,16 +49,17 @@ Qualcomm 기업 연계 캡스톤 [AutoNotify](https://github.com/Qualcomm-Capsto
 - **센서 원본의 구간 업로드**<br>
   차량 수집기는 이상이 발생한 시점의 10초 전부터 20초 후까지를 기본 보존 구간으로 정하고, 이 구간과 겹치는 MCAP 파일을 보관합니다. 관제자가 구간을 직접 지정할 수도 있습니다. 차량은 파일을 MinIO에 직접 업로드하고, 클립 게이트웨이는 검증을 마친 파일의 참조만 Kafka에 기록합니다.
 
-[시스템 설계](docs/sdd.md) · [데이터 설계](docs/data-design.md) · [Protobuf 메시지 정의](gateway/src/main/proto/ingest.proto)
+[시스템 설계](docs/sdd.md) · [데이터 설계](docs/data-design.md) · [Protobuf 메시지 정의](contracts/proto/ingest.proto)
 
 ## 프로젝트 구조
 
 | 모듈 | 역할 |
 |---|---|
-| [exploration](exploration/) | Webots 시뮬레이션, nuScenes 재생, 차량 수집기, MQTT 브리지, 관제 명령 처리 |
-| [gateway](gateway/) | 클립 업로드 제어, PostgreSQL 작업 관리, 기존 gRPC 수집 |
+| [edge](edge/) | 차량 수집기, MQTT 전송, 클립 업로드, 라이브 송출 |
+| [exploration](exploration/) | Webots 시뮬레이션, nuScenes 재생, MQTT 브리지, 관제 명령 처리 |
+| [service-clip-upload](backend/service-clip-upload/) | 클립 업로드 제어, PostgreSQL 작업 관리, 기존 gRPC 수집 |
 | [flink-pipeline](flink-pipeline/) | 신호 검증과 중복 제거, 좌표 변환, ClickHouse 적재, 이상 탐지 |
-| [api](api/) | 차량 상태·운행 통계·클립 조회, 실시간 경보 전송 |
+| [service-api](backend/service-api/) | 차량 상태·운행 통계·클립 조회, 실시간 경보 전송 |
 | [frontend](frontend/) | 지도, 신호 그래프, 라이브 영상, 센서 데이터 재생 |
 | [infra](infra/) · [k8s](k8s/) | Docker Compose와 Kubernetes 배포 설정 |
 
@@ -84,7 +85,7 @@ make simulator-viewer
 ```sh
 exploration/.venv/bin/pip install -r exploration/requirements-live.txt
 npm ci --prefix frontend
-./gradlew :gateway:bootJar
+./backend/gradlew -p backend :service-clip-upload:bootJar
 bash scripts/build-validation-minio.sh
 docker network inspect fleet >/dev/null 2>&1 || docker network create fleet
 make simulator-live
@@ -140,7 +141,8 @@ Webots 시뮬레이션과 nuScenes 주행 기록을 사용해 로컬에서 검�
 Java 모듈은 JDK 21(API·게이트웨이)과 JDK 17(Flink)을 사용합니다. 통합 테스트에는 Docker가 필요합니다. 차량 수집 테스트는 앞에서 구성한 Python 환경을 사용합니다.
 
 ```sh
-./gradlew clean build
+./backend/gradlew -p backend clean build
+./flink-pipeline/gradlew -p flink-pipeline clean build
 make mqtt-test
 make mqtt-integration-test
 make flink-test

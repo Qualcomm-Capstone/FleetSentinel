@@ -464,7 +464,7 @@ class IngestStreamIT {
         static Path generate() {
             try {
                 Path dir = Files.createTempDirectory("fleetsentinel-pki");
-                Path script = Path.of("..", "scripts", "gen-certs.sh").toAbsolutePath().normalize();
+                Path script = Path.of("..", "..", "scripts", "gen-certs.sh").toAbsolutePath().normalize();
 
                 var pb = new ProcessBuilder("bash", script.toString(), "vehicle-0001", "vehicle-0002")
                         .redirectErrorStream(true);

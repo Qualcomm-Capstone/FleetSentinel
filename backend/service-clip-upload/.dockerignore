@@ -1,0 +1,5 @@
+**
+!Dockerfile
+!build/
+!build/libs/
+!build/libs/service-clip-upload-0.1.0.jar

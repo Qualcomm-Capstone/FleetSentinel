@@ -1,7 +1,6 @@
 plugins {
     id 'org.springframework.boot'
     id 'io.spring.dependency-management'
-    id 'com.google.protobuf'
 }
 
 dependencyManagement {
@@ -11,6 +10,7 @@ dependencyManagement {
 }
 
 dependencies {
+    implementation project(':common')
     implementation 'org.springframework.grpc:spring-grpc-server-spring-boot-starter'
     implementation 'org.springframework.boot:spring-boot-starter-kafka'
     implementation 'org.springframework.boot:spring-boot-starter-actuator'
@@ -32,26 +32,6 @@ dependencies {
     testImplementation 'org.testcontainers:testcontainers-kafka'
     testImplementation 'org.testcontainers:testcontainers-junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
-}
-
-protobuf {
-    protoc {
-        artifact = 'com.google.protobuf:protoc:4.33.4'
-    }
-    plugins {
-        grpc {
-            artifact = 'io.grpc:protoc-gen-grpc-java:1.77.1'
-        }
-    }
-    generateProtoTasks {
-        all().configureEach {
-            plugins {
-                grpc {
-                    option '@generated=omit'
-                }
-            }
-        }
-    }
 }
 
 tasks.named('test') {

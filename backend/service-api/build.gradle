@@ -42,7 +42,7 @@ tasks.register('integrationTest', Test) {
     outputs.upToDateWhen { false }
     def databaseUrl = providers.gradleProperty('clickhouseTestUrl').orElse('')
     systemProperty 'clickhouse.test.url', databaseUrl.get()
-    systemProperty 'clickhouse.test.schema', rootProject.file('infra/clickhouse/001-schema.sql').absolutePath
+    systemProperty 'clickhouse.test.schema', rootProject.file('../infra/clickhouse/001-schema.sql').absolutePath
     shouldRunAfter tasks.named('test')
 }
 

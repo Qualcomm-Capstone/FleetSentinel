@@ -49,16 +49,17 @@ After an unexpected stop, for example, the operator can review speed and steerin
 - **Selective uploads**<br>
   A vehicle-side trigger preserves MCAP files that overlap the interval from 10 seconds before the event to 20 seconds after it. Operators can also request a specific interval. The vehicle uploads files directly to MinIO. The clip gateway verifies them and publishes their references to Kafka.
 
-[System design](docs/sdd.md) · [Data design](docs/data-design.md) · [Protobuf definitions](gateway/src/main/proto/ingest.proto)
+[System design](docs/sdd.md) · [Data design](docs/data-design.md) · [Protobuf definitions](contracts/proto/ingest.proto)
 
 ## Project Structure
 
 | Module | Responsibility |
 |---|---|
+| [edge](edge/) | Vehicle collection, MQTT delivery, clip uploads and live video |
 | [exploration](exploration/) | Webots simulation, nuScenes replay, vehicle agent, MQTT bridge, and fleet commands |
-| [gateway](gateway/) | Clip uploads, PostgreSQL job tracking, and legacy gRPC ingestion |
+| [service-clip-upload](backend/service-clip-upload/) | Clip uploads, PostgreSQL job tracking, and legacy gRPC ingestion |
 | [flink-pipeline](flink-pipeline/) | Validation, deduplication, coordinate transforms, ClickHouse writes, and alert detection |
-| [api](api/) | Vehicle status, trip statistics, clip queries, and real-time alerts |
+| [service-api](backend/service-api/) | Vehicle status, trip statistics, clip queries, and real-time alerts |
 | [frontend](frontend/) | Maps, signal charts, live video, and sensor replay |
 | [infra](infra/) · [k8s](k8s/) | Docker Compose and Kubernetes configuration |
 
@@ -84,7 +85,7 @@ In addition to the Python environment above, install JDK 21, Node.js 22.12 or la
 ```sh
 exploration/.venv/bin/pip install -r exploration/requirements-live.txt
 npm ci --prefix frontend
-./gradlew :gateway:bootJar
+./backend/gradlew -p backend :service-clip-upload:bootJar
 bash scripts/build-validation-minio.sh
 docker network inspect fleet >/dev/null 2>&1 || docker network create fleet
 make simulator-live
@@ -136,14 +137,15 @@ Local tests use Webots and nuScenes recordings. The mini dataset contains drives
 The API and gateway use JDK 21, and Flink uses JDK 17. Integration tests require Docker. Vehicle tests use the Python environment above.
 
 ```sh
-./gradlew clean build
+./backend/gradlew -p backend clean build
+./flink-pipeline/gradlew -p flink-pipeline clean build
 make mqtt-test
 make mqtt-integration-test
 make flink-test
 make simulator-test
 ```
 
-The simulator tests require Webots. For just the Java unit tests, run `./gradlew :api:test :gateway:test :flink-pipeline:test`. The API integration suite (`./gradlew :api:integrationTest`) starts a disposable ClickHouse instance with Testcontainers. To supply your own disposable database, apply [the schema](infra/clickhouse/001-schema.sql) and pass `-PclickhouseTestUrl=jdbc:ch://localhost:8123/fleet`. Never use a shared or production database for these tests.
+The simulator tests require Webots. For just the Java unit tests, run `./backend/gradlew -p backend :service-api:test :service-clip-upload:test && make flink-test`. The API integration suite (`./backend/gradlew -p backend :service-api:integrationTest`) starts a disposable ClickHouse instance with Testcontainers. To supply your own disposable database, apply [the schema](infra/clickhouse/001-schema.sql) and pass `-PclickhouseTestUrl=jdbc:ch://localhost:8123/fleet`. Never use a shared or production database for these tests.
 
 </details>
 

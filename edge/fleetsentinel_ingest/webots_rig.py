@@ -71,7 +71,7 @@ def make_world(base, profile):
     profile_spec(profile)
     # Upstream geometry/dynamics, with one exposed field to exclude the ego
     # vehicle from the Webots radar target list. Other vehicles remain targets.
-    proto = Path(__file__).resolve().parents[1] / "webots/protos/SensorVehicle.proto"
+    proto = Path(__file__).resolve().parents[2] / "exploration/webots/protos/SensorVehicle.proto"
     base = base.replace("https://raw.githubusercontent.com/cyberbotics/webots/R2025a/projects/vehicles/protos/tesla/TeslaModel3.proto",
                         str(proto)).replace("\nTeslaModel3 {", "\nSensorVehicle {")
     nodes = []

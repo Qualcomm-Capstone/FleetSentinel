@@ -28,7 +28,7 @@ nuscenes-replay: ## nuScenes 개별 이벤트 → 영속화 → 정책별 MQTT/H
 
 nuscenes-pipeline-test: flink-build ## 실제 scene-0535 → 10초 배치/관제 전환 → Docker 서버 저장값 전수 대조 (Flink 8081 필요)
 	bash scripts/build-validation-minio.sh
-	$(GRADLE) :gateway:bootJar
+	$(GRADLE) :service-clip-upload:bootJar
 	RUN_NUSCENES_PIPELINE=1 PYTHONPATH=exploration exploration/.venv/bin/python -m pytest -q -s exploration/tests/test_nuscenes_pipeline_live.py
 
 FLEET_ARGS ?=
@@ -67,7 +67,7 @@ webots-pipeline-test: flink-test flink-build ## 실제 Webots 기록 → mTLS MQ
 .PHONY: webots-raw-pipeline-test
 webots-raw-pipeline-test: flink-test flink-build ## 실제 Webots 신호 + 원본 MCAP HTTPS 업로드·참조 종단 검증
 	bash scripts/build-validation-minio.sh
-	$(GRADLE) :gateway:bootJar
+	$(GRADLE) :service-clip-upload:bootJar
 	PYTHONPATH=exploration exploration/.venv/bin/python -m pytest -q exploration/tests/test_clip_upload.py exploration/tests/test_pipeline_cleanup.py exploration/tests/test_pipeline_values.py
 	RUN_WEBOTS_PIPELINE_INTEGRATION=1 RUN_WEBOTS_RAW_UPLOAD=1 PYTHONPATH=exploration exploration/.venv/bin/python -m pytest -q -s exploration/tests/test_webots_pipeline_live.py
 
@@ -78,7 +78,7 @@ WEBOTS_LOAD_TLS_MEMORY_MIB ?= 64
 .PHONY: webots-fleet-load-test
 webots-fleet-load-test: flink-test flink-build ## 동시 차량 신호 + 원본 업로드 부하·지연·무결성 측정 (2~64대)
 	bash scripts/build-validation-minio.sh
-	$(GRADLE) :gateway:bootJar
+	$(GRADLE) :service-clip-upload:bootJar
 	RUN_WEBOTS_PIPELINE_INTEGRATION=1 WEBOTS_LOAD_VEHICLES=$(WEBOTS_LOAD_VEHICLES) WEBOTS_LOAD_CLONE_SPOOL=$(WEBOTS_LOAD_CLONE_SPOOL) WEBOTS_LOAD_WORKER_POLL_MS=$(WEBOTS_LOAD_WORKER_POLL_MS) WEBOTS_LOAD_TLS_MEMORY_MIB=$(WEBOTS_LOAD_TLS_MEMORY_MIB) PYTHONPATH=exploration exploration/.venv/bin/python -m pytest -q -s exploration/tests/test_webots_pipeline_live.py
 
 webots-live-test: ## 실제 Webots → 격리 MQTT/Kafka/ACK + MCAP 독립 재생 검증
@@ -151,18 +151,18 @@ PKI ?= ./pki
 MQTT_PKI ?= ./mqtt-pki
 JAVA21 ?= $(shell /usr/libexec/java_home -v 21 2>/dev/null)
 JAVA21_BIN = $(if $(JAVA21),$(JAVA21)/bin/java,java)
-GRADLE := ./gradlew --console=plain
+GRADLE := ./backend/gradlew -p backend --console=plain
 
 certs: ## 개발용 사설 CA + 차량 인증서 발급 (pki/)
 	PKI_DIR=$(PKI) bash scripts/gen-certs.sh vehicle-0001 vehicle-0002
 
 gateway-test: ## 게이트웨이 테스트 — 단위 + 통합 (임베디드 Kafka로 mTLS·사칭 차단까지)
-	$(GRADLE) :gateway:check
+	$(GRADLE) :service-clip-upload:check
 
 gateway: ## 게이트웨이 기동 (MQTT 클립 제어 · gRPC 9090 · 관리 HTTP 8082)
-	$(GRADLE) :gateway:bootJar
+	$(GRADLE) :service-clip-upload:bootJar
 	$(ENV_RUN) "FLEETSENTINEL_PKI=$(PKI)" "MQTT_PKI=$(MQTT_PKI)" \
-	  SPRING_PROFILES_ACTIVE=local -- "$(JAVA21_BIN)" -jar gateway/build/libs/gateway-0.1.0.jar
+	  SPRING_PROFILES_ACTIVE=local -- "$(JAVA21_BIN)" -jar backend/service-clip-upload/build/libs/service-clip-upload-0.1.0.jar
 
 .PHONY: mqtt-broker
 mqtt-broker: ## 개발용 mTLS 인증서로 로컬 EMQX 기동
@@ -193,10 +193,10 @@ ch-backfill-operations: ## 기존 fleet_status를 운행 통계에 반영 (재�
 	  < infra/clickhouse/backfill-operational-status.sql
 
 flink-test: ## Flink 잡 테스트 (Python 이식 대조 포함)
-	$(GRADLE) :flink-pipeline:test
+	./flink-pipeline/gradlew -p flink-pipeline test
 
 flink-build: ## 잡 JAR 빌드
-	$(GRADLE) :flink-pipeline:shadowJar
+	./flink-pipeline/gradlew -p flink-pipeline shadowJar
 	@ls -la $(FLINK_JAR)
 
 .PHONY: flink-studio flink-studio-ddl
@@ -228,11 +228,11 @@ flink-submit: flink-build ## 알림·ClickHouse 적재를 독립 Flink 잡으로
 
 # ── 관제 API ───────────────────────────────────────────────────────────────
 api-build: ## API JAR 빌드
-	$(GRADLE) :api:bootJar
-	@ls -la api/build/libs/api-0.1.0.jar
+	$(GRADLE) :service-api:bootJar
+	@ls -la backend/service-api/build/libs/service-api-0.1.0.jar
 
 api: api-build ## API 기동 (:8080) — ClickHouse 질의 + telemetry/alert SSE
-	$(ENV_RUN) -- "$(JAVA21_BIN)" -jar api/build/libs/api-0.1.0.jar
+	$(ENV_RUN) -- "$(JAVA21_BIN)" -jar backend/service-api/build/libs/service-api-0.1.0.jar
 
 dashboard: ## 대시보드를 **실 API** 로 띄운다 (VITE_API 없으면 목업)
 	$(ENV_RUN) VITE_API=http://localhost:8080 -- npm --prefix frontend run dev
@@ -265,7 +265,7 @@ live-camera-test: ## 실제 nuScenes → MQTT → WebRTC → 독립 Chrome 두 �
 
 .PHONY: live-camera-archive-test
 live-camera-archive-test: ## 라이브 구간 저장 → HTTPS 원본·서버 체크섬·Kafka 참조까지 검증
-	$(GRADLE) :gateway:bootJar
+	$(GRADLE) :service-clip-upload:bootJar
 	RUN_LIVE_MEDIA=1 RUN_LIVE_ARCHIVE=1 PYTHONPATH=exploration exploration/.venv/bin/python -m pytest -q --tb=short exploration/tests/test_live_media_integration.py -k reaches_object
 
 .PHONY: live-camera-network-test live-camera-soak-test
@@ -282,10 +282,10 @@ live-camera-retry-test: ## 구간 추출 실패 후 관제 화면에서 보호�
 
 .PHONY: live-camera-capacity-test
 live-camera-capacity-test: ## 사건 공간 부족·평시 녹화 유지·수동 재요청의 서버 저장 검증
-	$(GRADLE) :gateway:bootJar
+	$(GRADLE) :service-clip-upload:bootJar
 	RUN_LIVE_MEDIA=1 RUN_LIVE_CAPACITY=1 PYTHONPATH=exploration exploration/.venv/bin/python -m pytest -q --tb=short exploration/tests/test_live_media_integration.py -k incident_capacity
 
 .PHONY: live-camera-review-test
 live-camera-review-test: ## 리뷰 회귀: 실제 재생 재개·역순 카메라 요청·서버 저장·용량 거절
-	$(GRADLE) :gateway:bootJar
+	$(GRADLE) :service-clip-upload:bootJar
 	RUN_LIVE_MEDIA=1 RUN_LIVE_REVIEW=1 RUN_LIVE_ARCHIVE=1 RUN_LIVE_CAPACITY=1 PYTHONPATH=exploration exploration/.venv/bin/python -m pytest -q --tb=short exploration/tests/test_live_media_integration.py -k 'review_fixes or reaches_object or incident_capacity'

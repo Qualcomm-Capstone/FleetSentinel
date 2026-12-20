@@ -142,7 +142,7 @@ def clip_services(*, broker, bootstrap, topic, vehicle, tmp_path, evidence_dir, 
               '-v', f'{nginx}:/etc/nginx/conf.d/default.conf:ro',
               '-v', f'{pki / "server"}:/pki/server:ro', 'nginx:1.30.6-alpine')
         java = Path(run('/usr/libexec/java_home', '-v', '21')) / 'bin/java'
-        jar = ROOT / 'gateway/build/libs/gateway-0.1.0.jar'
+        jar = ROOT / 'backend/service-clip-upload/build/libs/service-clip-upload-0.1.0.jar'
         raw_report['gateway_jar_sha256'] = file_sha256(jar)
         raw_report['minio_image'] = MINIO_IMAGE
         log = (evidence_dir / 'gateway.log').open('w')

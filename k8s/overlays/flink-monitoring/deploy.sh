@@ -14,11 +14,11 @@ else
 fi
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-(cd "$root" && ./gradlew :flink-pipeline:shadowJar)
+(cd "$root" && ./flink-pipeline/gradlew -p flink-pipeline shadowJar)
 cp "$root"/flink-pipeline/build/libs/flink-pipeline-0.1.0.jar "$stage/"
 docker build -t fleetsentinel/flink-observe:local -f "$dir/Dockerfile" "$stage"
 mkdir "$stage/validation"
-cp "$dir"/validation/{requirements.txt,server.py,campaign.py,Dockerfile} "$root/exploration/fleetsentinel_ingest/proto/ingest_pb2.py" "$stage/validation/"
+cp "$dir"/validation/{requirements.txt,server.py,campaign.py,Dockerfile} "$root/edge/fleetsentinel_ingest/proto/ingest_pb2.py" "$stage/validation/"
 docker build -t fleetsentinel/flink-validation:local "$stage/validation"
 "$kind_bin" load docker-image --name "$name" fleetsentinel/flink-observe:local fleetsentinel/flink-validation:local
 helm upgrade --install fleet "${FLEET_HELM_CHART:-prometheus-community/kube-prometheus-stack}" --version 88.5.2 \

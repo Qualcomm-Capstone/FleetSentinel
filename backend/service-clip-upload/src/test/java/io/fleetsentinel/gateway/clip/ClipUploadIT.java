@@ -60,22 +60,22 @@ class ClipUploadIT {
     void start() throws Exception {
         Startables.deepStart(postgres, kafka, minio).join();
         pki = Files.createTempDirectory("clip-rest-pki-");
-        var process = new ProcessBuilder("bash", Path.of("..", "scripts", "gen-certs.sh").toAbsolutePath().toString(),
+        var process = new ProcessBuilder("bash", Path.of("..", "..", "scripts", "gen-certs.sh").toAbsolutePath().toString(),
                 VEHICLE, "vehicle-0002").redirectErrorStream(true);
         process.environment().put("PKI_DIR", pki.toString());
         var running = process.start();
         String output = new String(running.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         assertThat(running.waitFor()).as(output).isZero();
         mqttPki = pki.resolve("mqtt");
-        var generate = new ProcessBuilder("bash", Path.of("..", "scripts", "gen-mqtt-certs.sh").toAbsolutePath().toString(),
+        var generate = new ProcessBuilder("bash", Path.of("..", "..", "scripts", "gen-mqtt-certs.sh").toAbsolutePath().toString(),
                 mqttPki.toString(), VEHICLE, "vehicle-0002").redirectErrorStream(true).start();
         String mqttOutput = new String(generate.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
         assertThat(generate.waitFor()).as(mqttOutput).isZero();
         broker = new GenericContainer<>("emqx:5.8.8")
                 .withEnv("EMQX_NODE__NAME", "emqx@127.0.0.1")
                 .withEnv("ERL_AFLAGS", "-kernel inet_dist_use_interface {127,0,0,1}")
-                .withCopyFileToContainer(MountableFile.forHostPath(Path.of("..", "infra", "mqtt", "emqx.conf")), "/opt/emqx/etc/emqx.conf")
-                .withCopyFileToContainer(MountableFile.forHostPath(Path.of("..", "infra", "mqtt", "acl.conf")), "/opt/emqx/policy/acl.conf")
+                .withCopyFileToContainer(MountableFile.forHostPath(Path.of("..", "..", "infra", "mqtt", "emqx.conf")), "/opt/emqx/etc/emqx.conf")
+                .withCopyFileToContainer(MountableFile.forHostPath(Path.of("..", "..", "infra", "mqtt", "acl.conf")), "/opt/emqx/policy/acl.conf")
                 .withCopyFileToContainer(MountableFile.forHostPath(mqttPki.resolve("ca.crt"), 0644), "/opt/emqx/tls/ca.crt")
                 .withCopyFileToContainer(MountableFile.forHostPath(mqttPki.resolve("server.crt"), 0644), "/opt/emqx/tls/server.crt")
                 .withCopyFileToContainer(MountableFile.forHostPath(mqttPki.resolve("server.key"), 0644), "/opt/emqx/tls/server.key")

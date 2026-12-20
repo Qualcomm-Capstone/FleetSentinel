@@ -1,0 +1,33 @@
+plugins {
+    id 'java-library'
+    id 'com.google.protobuf'
+}
+
+dependencies {
+    api 'com.google.protobuf:protobuf-java:4.33.4'
+    // Only the legacy ingest endpoint loads the generated gRPC stubs.
+    compileOnly 'io.grpc:grpc-protobuf:1.77.1'
+    compileOnly 'io.grpc:grpc-stub:1.77.1'
+}
+
+sourceSets.main.proto.srcDir rootProject.file('../contracts/proto')
+
+protobuf {
+    protoc {
+        artifact = 'com.google.protobuf:protoc:4.33.4'
+    }
+    plugins {
+        grpc {
+            artifact = 'io.grpc:protoc-gen-grpc-java:1.77.1'
+        }
+    }
+    generateProtoTasks {
+        all().configureEach {
+            plugins {
+                grpc {
+                    option '@generated=omit'
+                }
+            }
+        }
+    }
+}

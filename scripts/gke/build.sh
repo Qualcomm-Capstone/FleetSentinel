@@ -16,11 +16,11 @@ push() {
     --provenance=false --push -t "$repo/$1:$tag" "$stage/$1"
 }
 if [[ -z ${1:-} || $1 == bridge ]]; then
-  mkdir -p "$stage/bridge"/{infra,exploration/{scripts,fleetsentinel_ingest/proto}}
+  mkdir -p "$stage/bridge"/{infra,exploration/scripts,edge/fleetsentinel_ingest/proto}
   cp infra/mqtt-bridge.requirements.txt "$stage/bridge/infra/"
   printf '\nprometheus-client==0.23.1\nopentelemetry-sdk==1.46.1\nopentelemetry-exporter-otlp-proto-http==1.46.1\n' >> "$stage/bridge/infra/mqtt-bridge.requirements.txt"
-  cp exploration/fleetsentinel_ingest/*.py "$stage/bridge/exploration/fleetsentinel_ingest/"
-  cp exploration/fleetsentinel_ingest/proto/*.py "$stage/bridge/exploration/fleetsentinel_ingest/proto/"
+  cp edge/fleetsentinel_ingest/*.py "$stage/bridge/edge/fleetsentinel_ingest/"
+  cp edge/fleetsentinel_ingest/proto/*.py "$stage/bridge/edge/fleetsentinel_ingest/proto/"
   cp exploration/scripts/mqtt_ingest.py "$stage/bridge/exploration/scripts/"
   cp infra/mqtt-bridge.Dockerfile "$stage/bridge/Dockerfile"
   push bridge
@@ -37,11 +37,11 @@ if [[ -z ${1:-} || $1 == kafka ]]; then
   push kafka
 fi
 if [[ -z ${1:-} || $1 == validation ]]; then
-  cp k8s/overlays/flink-monitoring/validation/{Dockerfile,requirements.txt,server.py,campaign.py} exploration/fleetsentinel_ingest/proto/ingest_pb2.py "$stage/validation/"
+  cp k8s/overlays/flink-monitoring/validation/{Dockerfile,requirements.txt,server.py,campaign.py} edge/fleetsentinel_ingest/proto/ingest_pb2.py "$stage/validation/"
   push validation
 fi
 if [[ -z ${1:-} || $1 == flink ]]; then
-  ./gradlew :flink-pipeline:shadowJar
+  ./flink-pipeline/gradlew -p flink-pipeline shadowJar
   cp k8s/overlays/flink-monitoring/Dockerfile flink-pipeline/build/libs/flink-pipeline-0.1.0.jar "$stage/flink/"
   push flink
 fi

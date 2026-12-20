@@ -181,7 +181,7 @@ def test_webots_signals_through_mqtt_kafka_flink_and_clickhouse(tmp_path):
     if fleet_count:
         sources = [sources[0]] * fleet_count
     jar = ROOT / "flink-pipeline/build/libs/flink-pipeline-0.1.0.jar"
-    assert jar.is_file(), "build current sources with ./gradlew :flink-pipeline:shadowJar"
+    assert jar.is_file(), "build current sources with ./flink-pipeline/gradlew -p flink-pipeline shadowJar"
     run_id = uuid.uuid4().hex[:12]
     evidence_dir = ROOT / ("data/webots-fleet-load" if fleet_count else "data/webots-pipeline-validation") / run_id
     evidence_dir.mkdir(parents=True)

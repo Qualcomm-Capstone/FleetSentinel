@@ -405,7 +405,7 @@ def test_real_kafka_delivery_receipt_and_payload_contract(broker, kafka, tmp_pat
 
 def test_clickhouse_roster_ignores_late_history_and_preserves_zero_coordinate():
     # Execute the API's actual SQL, not a second hand-maintained copy of its aggregation.
-    source = (ROOT / "api/src/main/java/io/fleetsentinel/api/query/TelemetrySql.java").read_text()
+    source = (ROOT / "backend/service-api/src/main/java/io/fleetsentinel/api/query/TelemetrySql.java").read_text()
     query = re.search(r'String VEHICLES = """(.*?)"""', source, re.S)[1]
     setup = """
     CREATE DATABASE fleet;

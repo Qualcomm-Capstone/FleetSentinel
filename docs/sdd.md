@@ -160,7 +160,7 @@ sequenceDiagram
 
 **연결 요구사항** N2
 
-신호와 객체는 Protobuf로 바이너리 직렬화한다. 공통 스키마로 필드와 타입을 유지하면서 텍스트 표현에 필요한 전송 바이트를 줄인다. 배치는 여러 레코드를 한 메시지로 묶고, 압축은 직렬화된 바이트를 별도 코덱으로 줄인다. 현재 차량 MCAP의 컨테이너 압축은 꺼져 있고, LZ4는 기존 gRPC 게이트웨이의 Kafka producer 설정에 적용돼 있다. [Protobuf 스키마](../gateway/src/main/proto/ingest.proto)
+신호와 객체는 Protobuf로 바이너리 직렬화한다. 공통 스키마로 필드와 타입을 유지하면서 텍스트 표현에 필요한 전송 바이트를 줄인다. 배치는 여러 레코드를 한 메시지로 묶고, 압축은 직렬화된 바이트를 별도 코덱으로 줄인다. 현재 차량 MCAP의 컨테이너 압축은 꺼져 있고, LZ4는 기존 gRPC 게이트웨이의 Kafka producer 설정에 적용돼 있다. [Protobuf 스키마](../contracts/proto/ingest.proto)
 
 ### 4.2 실시간 데이터 처리
 
