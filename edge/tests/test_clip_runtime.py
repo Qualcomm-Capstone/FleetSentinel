@@ -30,7 +30,7 @@ def test_given_cli_raw_options_when_started_then_use_mqtt_control_and_legacy_gat
     import sys
     from fleetsentinel_ingest.clips import upload as clip_upload
     from fleetsentinel_ingest.clips import mqtt as clip_mqtt
-    from fleetsentinel_ingest.legacy import upload_guard as legacy_upload_guard
+    from fleetsentinel_ingest.clips import upload_guard as legacy_upload_guard
 
     path = Path(__file__).resolve().parents[2] / "simulation" / "scripts" / "mqtt_ingest.py"
     spec = importlib.util.spec_from_file_location("clip_cli_wiring", path)

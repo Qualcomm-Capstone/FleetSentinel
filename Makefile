@@ -235,4 +235,4 @@ ship-impersonate: ## 사칭 시도 — PERMISSION_DENIED로 끊겨야 정상 (SD
 	  || { echo "❌ 사칭이 통과했다 — 신원 바인딩이 깨졌다"; exit 1; }
 .PHONY: live-camera-unit
 live-camera-unit: ## 라이브 세션·키프레임·원본 업로드 우선순위 검증
-	$(SIM_PYTHON) -m pytest -q edge/tests/test_live_sessions.py edge/tests/test_live_control.py edge/tests/test_live_media.py edge/tests/test_live_codec.py edge/tests/test_live_rate.py edge/tests/test_live_priority.py edge/tests/test_raw_exports.py edge/tests/test_incident_budget.py edge/tests/test_live_recording_recovery.py
+	$(SIM_PYTHON) -m pytest -q simulation/tests/test_live_sessions.py simulation/tests/test_live_control.py edge/tests/test_live_media.py edge/tests/test_live_codec.py edge/tests/test_live_rate.py edge/tests/test_live_priority.py edge/tests/test_raw_exports.py edge/tests/test_incident_budget.py edge/tests/test_live_recording_recovery.py

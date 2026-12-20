@@ -113,7 +113,7 @@ class EdgeAgent:
         from ..clips.store import RawStore
 
         if raw.legacy_wal:
-            from ..legacy.upload_guard import require_drained_legacy_uploads
+            from ..clips.upload_guard import require_drained_legacy_uploads
 
             require_drained_legacy_uploads(raw.legacy_wal)
         self.raw = RawStore(

@@ -1,18 +1,13 @@
-"""Read-only cutover gate for the former gRPC clip WAL."""
-
-from pathlib import Path
 import struct
 import zlib
+from pathlib import Path
 
-from fleetsentinel_ingest.legacy.wal import COMMIT_FILE, HEADER, KIND_SEGMENT_REF, SEGMENT_SUFFIX
+from .wal_format import COMMIT_FILE, HEADER, KIND_SEGMENT_REF, SEGMENT_SUFFIX
 
 
 def require_drained_legacy_uploads(root: Path) -> None:
-    """Block cutover on pending uploads/references or an unreadable legacy WAL.
+    """기존 업로더를 중지한 뒤 검사한다. 미완료 기록이나 손상이 있으면 원본을 보존하고 시작을 막는다."""
 
-    Stop the old uploader before running this check. Recovery belongs to the old
-    release: this gate never rewrites or truncates existing data.
-    """
     root = Path(root)
     if not root.exists():
         return

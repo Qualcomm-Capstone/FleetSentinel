@@ -373,7 +373,7 @@ def test_edge_pump_retry_and_puback_never_delete_outbox(tmp_path):
 
 
 def test_command_dispatcher_keeps_desired_until_matching_report(tmp_path):
-    from fleetsentinel_ingest.control.commands import CommandStore
+    from simulation.control.commands import CommandStore
     command = dict(command_id="c1", vehicle_id="v1", type="diagnostic", expires_at_ms=5000)
     with CommandStore(tmp_path / "commands.sqlite") as service:
         service.submit(command, 1000)
@@ -386,7 +386,7 @@ def test_command_dispatcher_keeps_desired_until_matching_report(tmp_path):
 
 
 def test_dispatcher_rejects_invalid_policy_before_persisting(tmp_path):
-    from fleetsentinel_ingest.control.commands import CommandStore
+    from simulation.control.commands import CommandStore
     base = dict(command_id="c1", vehicle_id="v1", type="collection_policy", version=1,
                 expires_at_ms=5000)
     with CommandStore(tmp_path / "commands.sqlite") as service:

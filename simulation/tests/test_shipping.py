@@ -7,13 +7,13 @@ import sys
 import time
 from pathlib import Path
 
-from fleetsentinel_ingest.legacy.shipping import (
+from simulation.grpc_replay.shipping import (
     AckTracker,
     LoopbackGateway,
     WalShipper,
     read_gateway_log,
 )
-from fleetsentinel_ingest.legacy.wal import Wal
+from simulation.grpc_replay.wal import Wal
 
 from ._ship_child import payload_for
 

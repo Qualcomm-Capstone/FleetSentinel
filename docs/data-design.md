@@ -699,7 +699,7 @@ Webots 원본의 `/signals/*`에는 위치·IMU·차량 상태를 JSON으로 적
 시각의 MQTT 신호 중 가장 최근 값을 찾고, 1.5초를 넘으면 빈 값으로 표시한다.
 제동은 Webots의 지령값과 nuScenes의 계측 압력(bar)을 각각의 단위로 표시한다.
 [라이브 신호 규칙](../frontend/src/lib/liveSignals.ts) ·
-[원천별 라이브 신호 단위](../edge/fleetsentinel_ingest/live/signals.py)
+[원천별 라이브 신호 단위](../simulation/control/signals.py)
 
 ---
 

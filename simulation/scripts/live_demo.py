@@ -25,7 +25,7 @@ from aiohttp import ClientSession, web
 REPO = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(REPO), str(REPO / "edge")]
 
-from fleetsentinel_ingest.control.live import LIVE_TOPICS, LiveControl
+from simulation.control.live import LIVE_TOPICS, LiveControl
 from simulation.services.ingestion import ingestion
 from simulation.services.live import signaling, start_media_ui, start_turn
 from simulation.services.messaging import ROOT, broker, kafka, connect, free_port

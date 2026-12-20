@@ -1,27 +1,32 @@
 """Bounded MQTT observations used to align the operator overlay to a video frame."""
+
 from bisect import bisect_left
 from collections import OrderedDict
 from operator import itemgetter
 import math
 
+from fleetsentinel_ingest.live.contract import LIVE_CHANNELS
 from fleetsentinel_ingest.telemetry_codec import protobuf_row
 
 _WINDOW_US = 8_000_000
 _MAX_SAMPLES = 1024
 _stamp = itemgetter("sensor_us")
-LIVE_CHANNELS = {"ego_pose", "fleet_status", "vehicle_monitor", "steeranglefeedback", "pose"}
 
 
 def measurements(row):
     channel, nums = row["channel"], row["values_num"]
     if channel == "fleet_status":
-        return [("speed", nums.get("speed_mps"), "m/s"),
-                ("steering", nums.get("steering_rad"), "rad"),
-                ("brake", nums.get("brake_command"), "command")]
+        return [
+            ("speed", nums.get("speed_mps"), "m/s"),
+            ("steering", nums.get("steering_rad"), "rad"),
+            ("brake", nums.get("brake_command"), "command"),
+        ]
     if channel == "vehicle_monitor":
-        return [("speed", nums.get("vehicle_speed"), "km/h"),
-                ("steering", nums.get("steering"), "°"),
-                ("brake", nums.get("brake"), "bar")]
+        return [
+            ("speed", nums.get("vehicle_speed"), "km/h"),
+            ("steering", nums.get("steering"), "°"),
+            ("brake", nums.get("brake"), "bar"),
+        ]
     if channel == "steeranglefeedback":
         return [("steering", nums.get("value"), "rad")]
     if channel == "ego_pose":
@@ -60,14 +65,16 @@ class LiveSignals:
             self.vehicles.popitem(last=False)
         stamp = sample["sensor_us"]
         index = bisect_left(series, stamp, key=_stamp)
-        if series and (stamp < _stamp(series[-1]) - _WINDOW_US
-                       or (index < len(series) and _stamp(series[index]) == stamp)):
+        if series and (
+            stamp < _stamp(series[-1]) - _WINDOW_US
+            or (index < len(series) and _stamp(series[index]) == stamp)
+        ):
             return False
         if index == 0 and len(series) >= _MAX_SAMPLES:
             return False
         series.insert(index, sample)
         expired = bisect_left(series, _stamp(series[-1]) - _WINDOW_US, key=_stamp)
-        del series[:max(expired, len(series) - _MAX_SAMPLES)]
+        del series[: max(expired, len(series) - _MAX_SAMPLES)]
         return True
 
     def snapshot(self, vehicle):

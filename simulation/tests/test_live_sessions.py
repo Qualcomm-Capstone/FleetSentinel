@@ -1,6 +1,7 @@
 import pytest
 
-from fleetsentinel_ingest.live.sessions import LiveSessions, SessionError, peer_tag, validate_live_command
+from simulation.control.sessions import LiveSessions, SessionError
+from fleetsentinel_ingest.live.contract import peer_tag, validate_live_command
 
 
 @pytest.fixture
@@ -159,7 +160,7 @@ def test_turn_credentials_expire_and_do_not_expose_shared_secret():
     import base64
     import hmac
     import time
-    from fleetsentinel_ingest.live.signaling import Signaling
+    from simulation.control.signaling import Signaling
     with pytest.raises(ValueError, match="HTTPS"):
         Signaling("http://remote.invalid", "x" * 32)
     service = Signaling("https://signal.test", "x" * 32, stun="stun:ice.test", turn="turn:ice.test",

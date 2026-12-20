@@ -1,7 +1,7 @@
 import json
 
 from fleetsentinel_ingest.collection_policy import Collector, Policy
-from fleetsentinel_ingest.live.sessions import LiveSessions
+from simulation.control.sessions import LiveSessions
 from simulation.nuscenes.nuscenes_player import SensorEvent
 from simulation.nuscenes.nuscenes_runtime import SceneReplay
 from fleetsentinel_ingest.clips.exports import RawExports

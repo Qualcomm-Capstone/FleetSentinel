@@ -1,5 +1,3 @@
-"""Replay MCAP files on the vehicle clock with backpressure."""
-
 import logging
 import time
 
@@ -15,12 +13,7 @@ class _ReplayStopped(Exception):
 
 
 class RawReplayRuntime(BackgroundWorker):
-    """Paced MCAP adapter and raw retention run outside the MQTT owner thread.
-
-    Each source is mapped to current edge time so operator/anomaly windows share
-    the recorder's timeline. Source datasets remain read-only. Capacity pressure
-    pauses the current message until completed uploads make space reclaimable.
-    """
+    """재생 파일의 시각을 차량 시계에 맞춰 관제 요청과 녹화 구간이 일치하게 한다."""
 
     def __init__(self, store, raw_store, sources=(), *, live=None):
         self.live = live
@@ -34,7 +27,7 @@ class RawReplayRuntime(BackgroundWorker):
 
     def _preview(self, timestamp_us, topic, data, encoding):
         from ..clips.camera import ENCODING, unpack
-        from ..live.sessions import CAMERAS
+        from ..live.contract import CAMERAS
 
         camera = topic.rsplit("/", 1)[-1]
         if camera in CAMERAS and encoding in ("image/jpeg", "image/png", ENCODING):
@@ -63,8 +56,6 @@ class RawReplayRuntime(BackgroundWorker):
 
 
 class _ReplayRecorder(recorder.RawRecorder):
-    """A source owns its clock and retries only reclaimable capacity errors."""
-
     def __init__(self, runtime):
         super().__init__(runtime.raw_store)
         self.runtime = runtime

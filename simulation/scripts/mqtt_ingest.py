@@ -14,13 +14,14 @@ from pathlib import Path
 import sys
 import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "edge"))
+REPO = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(REPO), str(REPO / "edge")]
 
 from fleetsentinel_ingest.agent.config import AgentConfig, MqttSettings, RawSettings
 from fleetsentinel_ingest.agent.service import serve
 from fleetsentinel_ingest.agent.settings import Settings
 from fleetsentinel_ingest.collection_policy import Policy
-from fleetsentinel_ingest.control.commands import CommandStore
+from simulation.control.commands import CommandStore
 from fleetsentinel_ingest.mqtt_contract import canonical, identity
 from fleetsentinel_ingest.mqtt_runtime import Connection
 

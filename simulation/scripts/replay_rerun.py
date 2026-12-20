@@ -38,7 +38,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(REPO), str(REPO / "edge")]
 
 from fleetsentinel_ingest.clips.signals import SIGNAL_TOPIC
-from fleetsentinel_ingest.live.signals import measurements
+from simulation.control.signals import measurements
 from fleetsentinel_ingest.telemetry_codec import decode_protobuf
 from simulation.webots.webots_source import LIDAR_ENCODING, decode_lidar
 

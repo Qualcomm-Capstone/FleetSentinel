@@ -1,27 +1,22 @@
-"""On-demand WebRTC publishers consuming bounded latest-frame mailboxes.
+"""중계 중 RTP 시각이 바뀌어도 화면과 저장 구간을 맞출 수 있도록 프레임에 촬영 시각을 넣는다."""
 
-Only the derived preview is resized/encoded. The durable source bytes are never
-modified. A CRC-protected capture-time strip travels inside the encoded picture;
-the UI crops it and reads it from the displayed frame. This keeps save anchors
-correct across relay RTP timestamp rewriting, reconnects and frame drops.
-"""
 from __future__ import annotations
 
 import asyncio
 import binascii
-from fractions import Fraction
 import io
 import json
 import logging
 import threading
 import time
+from fractions import Fraction
 from urllib.parse import urljoin, urlsplit
 
 from fleetsentinel_ingest.agent.worker import BackgroundWorker
-from fleetsentinel_ingest.mqtt_contract import canonical
+from fleetsentinel_ingest.live.contract import peer_tag
 from fleetsentinel_ingest.live.rate import PeerPressure, UplinkRate
-from fleetsentinel_ingest.live.sessions import peer_tag
 from fleetsentinel_ingest.live.signaling import fetch_offer, signaling_origin
+from fleetsentinel_ingest.mqtt_contract import canonical
 
 LOG = logging.getLogger(__name__)
 MARKER_HEIGHT = 16
@@ -30,9 +25,10 @@ MARKER_CELL = 6
 
 def stamp_preview(image, capture_us, *, low_bandwidth=False, captured_wall_us=None):
     from PIL import Image, ImageDraw
+
     image = image.convert("RGB")
     image.thumbnail((640, 360) if low_bandwidth else (960, 540))
-    # Keep metadata legible even when the source image is very small.
+
     width = max(640, image.width)
     frame = Image.new("RGB", (width, image.height + MARKER_HEIGHT))
     frame.paste(image, ((width - image.width) // 2, MARKER_HEIGHT))
@@ -41,17 +37,18 @@ def stamp_preview(image, capture_us, *, low_bandwidth=False, captured_wall_us=No
     if captured_wall_us is not None:
         body = b"FT" + int(capture_us).to_bytes(8, "big") + int(captured_wall_us).to_bytes(8, "big")
         cell = 4
-    packet = body + binascii.crc_hqx(body, 0xffff).to_bytes(2, "big")
+    packet = body + binascii.crc_hqx(body, 0xFFFF).to_bytes(2, "big")
     draw = ImageDraw.Draw(frame)
     for bit in range(len(packet) * 8):
         value = (packet[bit // 8] >> (7 - bit % 8)) & 1
-        draw.rectangle((bit * cell, 0, (bit + 1) * cell - 1, MARKER_HEIGHT - 1),
-                       fill=(255, 255, 255) if value else (0, 0, 0))
+        draw.rectangle(
+            (bit * cell, 0, (bit + 1) * cell - 1, MARKER_HEIGHT - 1),
+            fill=(255, 255, 255) if value else (0, 0, 0),
+        )
     return frame
 
 
 def read_stamp(image):
-    """Reference decoder also used by receiver integration tests."""
     timing = read_timing(image)
     return None if timing is None else timing[0]
 
@@ -65,9 +62,11 @@ def read_timing(image):
         for bit in range(size * 8):
             pixel = rgb.getpixel((bit * cell + cell // 2, MARKER_HEIGHT // 2))
             data[bit // 8] |= int(sum(pixel) > 384) << (7 - bit % 8)
-        if data[:2] == prefix and binascii.crc_hqx(data[:-2], 0xffff) == int.from_bytes(data[-2:], "big"):
-            return (int.from_bytes(data[2:10], "big"),
-                    int.from_bytes(data[10:18], "big") if prefix == b"FT" else None)
+        if data[:2] == prefix and binascii.crc_hqx(data[:-2], 0xFFFF) == int.from_bytes(data[-2:], "big"):
+            return (
+                int.from_bytes(data[2:10], "big"),
+                int.from_bytes(data[10:18], "big") if prefix == b"FT" else None,
+            )
     return None
 
 
@@ -89,12 +88,10 @@ class LatestFrames:
             frame = self.frames.get(camera)
             return frame if frame and frame[0] > after else None
 
-
     def is_stale(self, camera, capture_us):
         with self.lock:
             frame = self.frames.get(camera)
-            return (frame is None or frame[0] != capture_us
-                    or self.clock() - self.offered_at[camera] > 1)
+            return frame is None or frame[0] != capture_us or self.clock() - self.offered_at[camera] > 1
 
 
 def validate_endpoints(media_url, signaling_url):
@@ -109,7 +106,18 @@ def validate_endpoints(media_url, signaling_url):
 
 
 class LiveEdge(BackgroundWorker):
-    def __init__(self, store, media_url, *, transport=None, publish=None, ice_servers=(), signaling_url=None, source_clock="wall", encoder_backend="software"):
+    def __init__(
+        self,
+        store,
+        media_url,
+        *,
+        transport=None,
+        publish=None,
+        ice_servers=(),
+        signaling_url=None,
+        source_clock="wall",
+        encoder_backend="software",
+    ):
         self.signaling_url = validate_endpoints(media_url, signaling_url)
         if source_clock not in ("wall", "simulation"):
             raise ValueError("unknown live source clock")
@@ -125,7 +133,7 @@ class LiveEdge(BackgroundWorker):
         self.publish = publish
         self.alerted = {}
         self.uplink_bps, self.stream_bps = 6_000_000, 2_000_000
-        # Key by (camera, exchange). A None exchange denotes the shared WHIP publisher.
+        # 두 번째 키가 None이면 카메라별 공용 WHIP 송신기다.
         self.publishers = {}
         self.rate_proposals = {}
         self.layers = {}
@@ -145,29 +153,30 @@ class LiveEdge(BackgroundWorker):
             track.max_bitrate = ceiling
             rate = min(ceiling, self.rate_proposals[key])
             history = self.pressure.get(key[1])
-            # REMB may follow a quiet source, especially at startup. Only
-            # constrain the rendition when this receiver also reported congestion.
-            if (track.remb and now - track.remb[0] < 2 and track.last_congestion is not None
-                    and now - track.last_congestion < 5 and not (history and history.probe)):
+            # 송출 초기에는 영상 변화가 적어도 REMB가 낮게 나온다. 혼잡 신호가 함께 있을 때만 낮춘다.
+            if (
+                track.remb
+                and now - track.remb[0] < 2
+                and track.last_congestion is not None
+                and now - track.last_congestion < 5
+                and not (history and history.probe)
+            ):
                 rate = min(rate, track.remb[1])
             rates[key] = max(100_000, rate)
             if key[1]:
                 peaks[key[0]] = max(peaks.get(key[0], 0), rates[key])
 
-        # WHIP publishers share the same vehicle-to-relay bottleneck. A
-        # browser-specific rate cut must never lower another camera's rate.
         relay_rate = min((r for (_, peer), r in rates.items() if not peer), default=ceiling)
         groups = {}
         for key, track in self.publishers.items():
             camera, peer = key
             if not peer:
                 rates[key] = relay_rate
-            # Keep a congested peer off a much faster peer's rendition even
-            # when both could sustain 800 kbps. Require headroom to rejoin.
+            # 화질이 자주 바뀌지 않도록 상향 복귀에는 여유 대역폭을 요구한다.
             was_low = track.layer and track.layer.low
             threshold = max(800_000, min(ceiling, 950_000)) if was_low else 800_000
             if peer and track.last_congestion is not None:
-                threshold = max(threshold, peaks[camera] * (.85 if was_low else .75))
+                threshold = max(threshold, peaks[camera] * (0.85 if was_low else 0.75))
             low = rates[key] < threshold
             groups.setdefault((camera, low), []).append(key)
 
@@ -189,12 +198,14 @@ class LiveEdge(BackgroundWorker):
         self.rate_proposals.pop(key)
         relay = (camera, None)
         if peer and relay in self.publishers:
-            # WHIP starts at the reduced overlap rate. Reuse the departing
-            # peer's share without exceeding the previous aggregate target.
+            # 전환 중에는 기존 송신량 안에서 WHIP에 대역폭을 배분한다.
             current = self.publishers[relay].target_bitrate
             recovered = current + min(current, track.target_bitrate)
-            self.rate_proposals[relay] = min(self.stream_bps, self.uplink_bps // len(self.publishers),
-                                             max(self.rate_proposals[relay], recovered))
+            self.rate_proposals[relay] = min(
+                self.stream_bps,
+                self.uplink_bps // len(self.publishers),
+                max(self.rate_proposals[relay], recovered),
+            )
         self._share_rates()
 
     def offer(self, camera, capture_us, payload):
@@ -208,10 +219,14 @@ class LiveEdge(BackgroundWorker):
     def status(self):
         with self.health_lock:
             now = time.monotonic()
-            return dict(source_ended=self.mailbox.ended, source_clock=self.source_clock,
-                        congested_peers=[peer_tag(peer) for peer, history in self.pressure.items()
-                                         if history.level(now)],
-                        cameras={k: dict(v) for k, v in self.health.items()})
+            return dict(
+                source_ended=self.mailbox.ended,
+                source_clock=self.source_clock,
+                congested_peers=[
+                    peer_tag(peer) for peer, history in self.pressure.items() if history.level(now)
+                ],
+                cameras={k: dict(v) for k, v in self.health.items()},
+            )
 
     def _notify_congestion(self, desired, channels):
         now = time.monotonic()
@@ -222,12 +237,11 @@ class LiveEdge(BackgroundWorker):
             histories = {p: self.pressure[p] for p in channel["peers"] if p in self.pressure}
             ready = {p: level for p, h in histories.items() if (level := h.ready(now))}
             if len(ready) >= 2:
-                # Restore only peers of this camera, once, at most to their
-                # pre-cut rates. Normal AIMD and the shared uplink cap stay active.
                 for peer, severity in ready.items():
                     key = (channel["camera"], peer)
-                    self.rate_proposals[key] = min(self.publishers[key].max_bitrate,
-                                                   histories[peer].begin_probe(now, severity))
+                    self.rate_proposals[key] = min(
+                        self.publishers[key].max_bitrate, histories[peer].begin_probe(now, severity)
+                    )
                 self._share_rates()
             affected = {p: level for p, h in histories.items() if (level := h.level(now))}
             if len(affected) < 2:
@@ -236,7 +250,7 @@ class LiveEdge(BackgroundWorker):
             active[stream] = sorted(peer_tag(p) for p in affected)
             if self.alerted.get(stream) == active[stream]:
                 continue
-            # End the probe before WHIP joins the two existing publishers.
+            # WHIP 연결 전에 혼잡 확인을 끝내야 중복 송출을 업링크 혼잡으로 오인하지 않는다.
             for peer in affected:
                 key = (channel["camera"], peer)
                 self.rate_proposals[key] = min(self.rate_proposals[key], histories[peer].reduced_rate)
@@ -244,12 +258,17 @@ class LiveEdge(BackgroundWorker):
             if not self.publish:
                 continue
             severity = "severe" if list(affected.values()).count("severe") >= 2 else "normal"
-            payload = canonical(dict(command_id=desired["command_id"], stream=stream,
-                                     severity=severity, congested_peers=active[stream]))
+            payload = canonical(
+                dict(
+                    command_id=desired["command_id"],
+                    stream=stream,
+                    severity=severity,
+                    congested_peers=active[stream],
+                )
+            )
             try:
                 self.publish(f"fleet/v1/{self.store.vehicle_id}/live/congestion", payload)
             except ConnectionError:
-                # The next live_sync receipt also carries current congestion.
                 LOG.warning("Live congestion notification unavailable")
         self.alerted = active
 
@@ -258,8 +277,7 @@ class LiveEdge(BackgroundWorker):
             self.health.setdefault(camera, {}).update(fields)
 
     def frame_is_stale(self, camera, capture_us):
-        # Simulator timestamps preserve the MCAP timeline and save anchors.
-        # Freshness there means a newly rendered frame, not epoch-wall proximity.
+        # 시뮬레이션의 촬영 시각은 실제 시계와 다르므로 새 프레임 도착 여부로 판단한다.
         if self.source_clock == "simulation":
             return self.mailbox.is_stale(camera, capture_us)
         return time.time_ns() // 1000 - capture_us > 1_000_000
@@ -268,16 +286,16 @@ class LiveEdge(BackgroundWorker):
     def _encode_preview(capture_us, payload, jobs):
         import av
         from PIL import Image
+
         from fleetsentinel_ingest.clips.camera import RawCameraFrame
 
         raw = isinstance(payload, RawCameraFrame)
         wall_us = payload.captured_wall_us if raw else None
         packets = []
-        # One source decode for all active renditions, off the ICE event loop.
+
         with payload.image() if raw else Image.open(io.BytesIO(payload)) as image:
             for layer, target, force in jobs:
-                preview = stamp_preview(image, capture_us, low_bandwidth=layer.low,
-                                        captured_wall_us=wall_us)
+                preview = stamp_preview(image, capture_us, low_bandwidth=layer.low, captured_wall_us=wall_us)
                 frame = av.VideoFrame.from_image(preview)
                 frame.pts = (wall_us if raw else capture_us) * 90 // 1000
                 frame.time_base = Fraction(1, 90_000)
@@ -306,8 +324,7 @@ class LiveEdge(BackgroundWorker):
         try:
             await self._encode_camera(camera, capture_us, payload)
         finally:
-            # A done callback runs one event-loop tick later. A late receiver
-            # awaiting an already finished job would spin until that callback.
+            # 완료 콜백은 다음 루프에서 실행된다. 그 전에 같은 작업을 기다리면 루프가 멈춘다.
             self.encoding.pop(camera)
 
     async def _next_packet(self, track):
@@ -317,7 +334,6 @@ class LiveEdge(BackgroundWorker):
         while not self.stop_event.is_set() and track.readyState == "live":
             layer = track.layer
             if layer.sequence > track.sequence and layer.capture_us > track.last:
-                # A late consumer skips old pictures and resumes on an IDR.
                 if layer.packet.is_keyframe or (layer.sequence == track.sequence + 1 and not track.needs_key):
                     track.sequence = layer.sequence
                     track.last = layer.capture_us
@@ -330,7 +346,7 @@ class LiveEdge(BackgroundWorker):
             if task is None:
                 sample = self.mailbox.latest(camera, max(layer.capture_us, track.last))
                 if not sample:
-                    await asyncio.sleep(.005)
+                    await asyncio.sleep(0.005)
                     continue
                 capture_us, payload = sample
                 if self.frame_is_stale(camera, capture_us):
@@ -338,17 +354,24 @@ class LiveEdge(BackgroundWorker):
                     track.last = capture_us
                     continue
                 if not layer.due(capture_us):
-                    await asyncio.sleep(.005)
+                    await asyncio.sleep(0.005)
                     continue
                 task = asyncio.create_task(self._produce(camera, capture_us, payload))
                 self.encoding[camera] = task
-            # Losing one viewer must not cancel another viewer's encode.
+            # 시청자 한 명의 연결 종료가 공유 인코딩을 취소하지 않게 한다.
             await asyncio.shield(task)
         raise MediaStreamError
 
     async def _publish(self, camera, stream, publish_token, peer=None):
         import aiohttp
-        from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSessionDescription, RTCRtpSender
+        from aiortc import (
+            RTCConfiguration,
+            RTCIceServer,
+            RTCPeerConnection,
+            RTCRtpSender,
+            RTCSessionDescription,
+        )
+
         from fleetsentinel_ingest.live.codec import PreviewTrack, install_packetizer
 
         key = (camera, peer)
@@ -368,8 +391,10 @@ class LiveEdge(BackgroundWorker):
         if peer and (camera, False) in self.layers:
             initial_rate = min(ceiling, self.layers[camera, False].target_bitrate)
         elif not peer:
-            initial_rate = min((t.target_bitrate for (c, _), t in self.publishers.items()
-                                if c == camera), default=initial_rate)
+            initial_rate = min(
+                (t.target_bitrate for (c, _), t in self.publishers.items() if c == camera),
+                default=initial_rate,
+            )
         self.publishers[key] = track
         self.rate_proposals[key] = initial_rate
         self._share_rates()
@@ -382,21 +407,29 @@ class LiveEdge(BackgroundWorker):
                 if peer:
                     await pc.setRemoteDescription(RTCSessionDescription(offer["sdp"], "offer"))
                     await pc.setLocalDescription(await pc.createAnswer())
-                    async with http.post(self.signaling_url + "/answers", data=pc.localDescription.sdp,
-                            headers={"Content-Type": "application/sdp", "Authorization": "Bearer " + peer},
-                            allow_redirects=False) as response:
+                    async with http.post(
+                        self.signaling_url + "/answers",
+                        data=pc.localDescription.sdp,
+                        headers={"Content-Type": "application/sdp", "Authorization": "Bearer " + peer},
+                        allow_redirects=False,
+                    ) as response:
                         if response.status != 200:
                             raise ConnectionError("peer negotiation expired")
                 else:
                     await pc.setLocalDescription(await pc.createOffer())
                     endpoint = self.media_url + "/" + stream + "/whip"
-                    async with http.post(endpoint, data=pc.localDescription.sdp,
-                                         headers={"Content-Type": "application/sdp",
-                                                  "Authorization": "Bearer " + publish_token}) as response:
+                    async with http.post(
+                        endpoint,
+                        data=pc.localDescription.sdp,
+                        headers={
+                            "Content-Type": "application/sdp",
+                            "Authorization": "Bearer " + publish_token,
+                        },
+                    ) as response:
                         if response.status != 201:
                             raise ConnectionError(f"WHIP HTTP {response.status}")
                         resource = urljoin(endpoint, response.headers["Location"])
-                        # Never follow a relay-provided location to another origin.
+
                         if urlsplit(resource).netloc != urlsplit(endpoint).netloc:
                             raise ValueError("WHIP resource changed origin")
                         await pc.setRemoteDescription(RTCSessionDescription(await response.text(), "answer"))
@@ -412,14 +445,27 @@ class LiveEdge(BackgroundWorker):
                         feedback = {}
                         for item in stats.values():
                             if item.type == "remote-inbound-rtp":
-                                feedback.update(report=item.timestamp, loss=item.fractionLost / 256, rtt=item.roundTripTime,
-                                                packets_lost=item.packetsLost, packets_received=item.packetsReceived)
-                                self._status(camera, rtcp_fraction_lost=item.fractionLost / 256,
-                                             rtcp_rtt_ms=None if item.roundTripTime is None else item.roundTripTime * 1000)
+                                feedback.update(
+                                    report=item.timestamp,
+                                    loss=item.fractionLost / 256,
+                                    rtt=item.roundTripTime,
+                                    packets_lost=item.packetsLost,
+                                    packets_received=item.packetsReceived,
+                                )
+                                self._status(
+                                    camera,
+                                    rtcp_fraction_lost=item.fractionLost / 256,
+                                    rtcp_rtt_ms=(
+                                        None if item.roundTripTime is None else item.roundTripTime * 1000
+                                    ),
+                                )
                             elif item.type == "outbound-rtp":
                                 self._status(camera, outbound_bytes=item.bytesSent)
-                                feedback["nack_loss"] = min(1, (track.recovery.nacked - previous_nacks)
-                                                            / max(1, item.packetsSent - previous_packets))
+                                feedback["nack_loss"] = min(
+                                    1,
+                                    (track.recovery.nacked - previous_nacks)
+                                    / max(1, item.packetsSent - previous_packets),
+                                )
                                 previous_packets, previous_nacks = item.packetsSent, track.recovery.nacked
                         now = time.monotonic()
                         previous = self.rate_proposals[key]
@@ -428,16 +474,22 @@ class LiveEdge(BackgroundWorker):
                             track.last_congestion = now
                         if peer:
                             with self.health_lock:
-                                self.pressure[peer].observe(now, rate, previous, self.rate_proposals[key], track.max_bitrate)
+                                self.pressure[peer].observe(
+                                    now, rate, previous, self.rate_proposals[key], track.max_bitrate
+                                )
                         self._share_rates()
-                        self._status(camera, encoder_bitrate_bps=track.target_bitrate, rate_reason=rate.reason,
-                                     encode_calls=track.layer.encoder.encode_calls,
-                                     encode_seconds=track.layer.encoder.encode_seconds,
-                                     retransmitted_packets=track.recovery.sent,
-                                     skipped_retransmissions=track.recovery.skipped,
-                                     nacked_packets=track.recovery.nacked)
+                        self._status(
+                            camera,
+                            encoder_bitrate_bps=track.target_bitrate,
+                            rate_reason=rate.reason,
+                            encode_calls=track.layer.encoder.encode_calls,
+                            encode_seconds=track.layer.encoder.encode_seconds,
+                            retransmitted_packets=track.recovery.sent,
+                            skipped_retransmissions=track.recovery.skipped,
+                            nacked_packets=track.recovery.nacked,
+                        )
                         next_stats = time.monotonic() + 1
-                    await asyncio.sleep(.1)
+                    await asyncio.sleep(0.1)
         finally:
             with self.health_lock:
                 self.pressure.pop(peer, None)
@@ -450,7 +502,7 @@ class LiveEdge(BackgroundWorker):
                         async with http.delete(resource):
                             pass
                 except Exception:
-                    pass  # ICE/lease expiry is the second cleanup boundary.
+                    pass
 
     async def _run(self):
         tasks = {}
@@ -458,7 +510,11 @@ class LiveEdge(BackgroundWorker):
         try:
             while not self.stop_event.is_set():
                 desired = json.loads(self.store.get_meta("live_desired") or "{}")
-                active = desired.get("channels", []) if desired.get("expires_at_ms", 0) > time.time_ns() // 1_000_000 else []
+                active = (
+                    desired.get("channels", [])
+                    if desired.get("expires_at_ms", 0) > time.time_ns() // 1_000_000
+                    else []
+                )
                 if self.mailbox.ended:
                     active = []
                 self.uplink_bps = desired.get("uplink_bps", 6_000_000)
@@ -478,13 +534,12 @@ class LiveEdge(BackgroundWorker):
                     camera, peer = key
                     if wanted.get(key) != target or task.done():
                         task.cancel()
-                        result, = await asyncio.gather(task, return_exceptions=True)
+                        (result,) = await asyncio.gather(task, return_exceptions=True)
                         if isinstance(result, Exception):
                             LOG.warning("Live publisher %s stopped (%s)", camera, type(result).__name__)
                         if key in wanted:
-                            # Only WHIP can reconnect autonomously. A fresh browser
-                            # negotiation supplies new ICE credentials and a new key.
-                            retries[key] = float("inf") if peer else time.monotonic() + .5
+                            # 브라우저는 재협상 시 새 ICE 인증 정보가 필요하므로 WHIP만 자동 재연결한다.
+                            retries[key] = float("inf") if peer else time.monotonic() + 0.5
                         if not any(k[0] == camera for k in wanted):
                             self._status(camera, state="SOURCE_ENDED" if self.mailbox.ended else "STOPPED")
                         del tasks[key]
@@ -494,7 +549,7 @@ class LiveEdge(BackgroundWorker):
                     if key not in tasks and time.monotonic() >= retries.get(key, 0):
                         camera, peer = key
                         tasks[key] = (target, asyncio.create_task(self._publish(camera, *target, peer)))
-                await asyncio.sleep(.05)
+                await asyncio.sleep(0.05)
         finally:
             for _, task in tasks.values():
                 task.cancel()
@@ -504,10 +559,9 @@ class LiveEdge(BackgroundWorker):
                 self.transport.set_live_priority(False)
 
     def start(self):
-        # Load codec/crypto modules when the service starts, not on an operator's
-        # first click. No camera is decoded, encoded or transmitted here.
         import aiortc  # noqa: F401
         import av  # noqa: F401
+
         with self.store.atomic():
             self.store.set_meta("live_source_ended", "0")
         super().start()

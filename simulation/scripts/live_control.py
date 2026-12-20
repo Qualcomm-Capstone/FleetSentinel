@@ -5,11 +5,12 @@ import os
 from pathlib import Path
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "edge"))
+REPO = Path(__file__).resolve().parents[2]
+sys.path[:0] = [str(REPO), str(REPO / "edge")]
 from aiohttp import web
-from fleetsentinel_ingest.control.live import LIVE_TOPICS, LiveControl
+from simulation.control.live import LIVE_TOPICS, LiveControl
 from fleetsentinel_ingest.mqtt_runtime import Connection
-from fleetsentinel_ingest.live.signaling import Signaling
+from simulation.control.signaling import Signaling
 
 
 def main():

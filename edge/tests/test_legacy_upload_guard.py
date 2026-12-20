@@ -1,7 +1,7 @@
 import pytest
 
-from fleetsentinel_ingest.legacy.upload_guard import require_drained_legacy_uploads
-from fleetsentinel_ingest.legacy.wal import KIND_SEGMENT_REF, Wal
+from fleetsentinel_ingest.clips.upload_guard import require_drained_legacy_uploads
+from simulation.grpc_replay.wal import KIND_SEGMENT_REF, Wal
 
 
 def test_given_missing_wal_when_cutover_checked_then_no_directory_created(tmp_path):

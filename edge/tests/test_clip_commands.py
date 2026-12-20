@@ -4,7 +4,7 @@ import json
 import pytest
 
 from fleetsentinel_ingest.collection_policy import Collector
-from fleetsentinel_ingest.control.commands import CommandStore
+from simulation.control.commands import CommandStore
 from fleetsentinel_ingest.telemetry_store import TelemetryStore
 
 

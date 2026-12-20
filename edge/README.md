@@ -126,7 +126,7 @@ flowchart TB
 
 차량이 MediaMTX에 영상을 보내는 구간을 **WHIP**, 브라우저가 MediaMTX에서 영상을 받는 구간을 **WHEP**라고 표시했습니다. 전환 중에는 기존 연결도 잠시 유지합니다. 각 브라우저가 새 경로에서 첫 프레임을 받았다고 알리면 해당 브라우저의 기존 연결을 정리합니다. 이 구간에는 차량 송신량이 일시적으로 늘 수 있습니다.
 
-[경로 선택 조건](fleetsentinel_ingest/live/sessions.py) · [혼잡 판단](fleetsentinel_ingest/live/rate.py) · [라이브 데모 실행](../README.md)
+[경로 선택 조건](../simulation/control/sessions.py) · [혼잡 판단](fleetsentinel_ingest/live/rate.py) · [라이브 데모 실행](../README.md)
 
 ## 재시작 후 신호 복구 범위
 

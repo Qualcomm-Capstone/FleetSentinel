@@ -7,7 +7,7 @@ from PIL import Image
 from fleetsentinel_ingest.collection_policy import Collector
 from fleetsentinel_ingest.live.codec import PreviewTrack
 from fleetsentinel_ingest.live.media import LatestFrames, LiveEdge, read_stamp, stamp_preview
-from fleetsentinel_ingest.live.sessions import LiveSessions
+from simulation.control.sessions import LiveSessions
 from fleetsentinel_ingest.telemetry_store import TelemetryStore
 
 
@@ -113,7 +113,7 @@ def test_relay_reclaims_retired_peer_rate_without_exceeding_budget():
 def test_shared_probe_and_alert_require_two_peers_of_one_camera(monkeypatch):
     from types import SimpleNamespace
     from fleetsentinel_ingest.live.rate import PeerPressure, UplinkRate
-    from fleetsentinel_ingest.live.sessions import peer_tag
+    from fleetsentinel_ingest.live.contract import peer_tag
 
     sent = []
     edge = LiveEdge(SimpleNamespace(vehicle_id="vehicle-1"), "http://localhost",

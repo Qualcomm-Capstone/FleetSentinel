@@ -4,7 +4,7 @@ import json
 from aiohttp import web
 import pytest
 
-from fleetsentinel_ingest.control.live import LiveControl
+from simulation.control.live import LiveControl
 
 
 class Connection:
@@ -166,7 +166,7 @@ def test_manual_re_request_preserves_original_owner_camera_and_interval_after_sw
 
 
 def test_view_signal_fanout_is_scoped_and_slow_readers_recover_from_snapshot(control):
-    from edge.tests.test_live_signals import batch
+    from simulation.tests.test_live_signals import batch
     service, _ = control
     fast, slow, other = (asyncio.Queue(maxsize=2) for _ in range(3))
     service.signal_listeners = {"av-1": {fast, slow}, "av-2": {other}}
@@ -185,7 +185,7 @@ def test_view_signal_fanout_is_scoped_and_slow_readers_recover_from_snapshot(con
 
 
 def test_only_fresh_live_sync_can_trigger_media_handover(control):
-    from fleetsentinel_ingest.live.sessions import peer_tag
+    from fleetsentinel_ingest.live.contract import peer_tag
 
     service, now = control
     service.sessions.direct = True
@@ -234,7 +234,7 @@ def test_reconnect_grace_applies_only_to_active_viewers_of_the_same_camera(contr
 
 
 def test_immediate_congestion_notification_is_stream_scoped_fresh_and_idempotent(control):
-    from fleetsentinel_ingest.live.sessions import peer_tag
+    from fleetsentinel_ingest.live.contract import peer_tag
 
     service, now = control
     service.sessions.direct = True

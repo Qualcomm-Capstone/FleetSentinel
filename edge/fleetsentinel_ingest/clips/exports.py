@@ -17,7 +17,7 @@ from mcap.stream_reader import StreamReader
 
 from fleetsentinel_ingest.agent.worker import BackgroundWorker
 from fleetsentinel_ingest.clips.signals import CONTEXT_SCHEMAS, SAMPLE_INTERVAL_US, SIGNAL_TOPIC, selected_signal
-from fleetsentinel_ingest.live.sessions import CAMERAS
+from fleetsentinel_ingest.live.contract import CAMERAS
 from fleetsentinel_ingest.mqtt_contract import identity
 from fleetsentinel_ingest.clips.recorder import RawRecorder, TAIL_BYTES
 from fleetsentinel_ingest.clips.coverage import video_ranges, scan_camera_ranges

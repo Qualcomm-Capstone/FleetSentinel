@@ -17,7 +17,6 @@ dependencies = [
 
 [project.optional-dependencies]
 live = ["aiortc==1.14.0", "av==16.1.0", "aiohttp>=3.13.2,<4"]
-legacy = ["grpcio>=1.83,<2"]
 
 [project.scripts]
 fleetsentinel-agent = "fleetsentinel_ingest.agent.cli:main"

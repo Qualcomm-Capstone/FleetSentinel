@@ -6,7 +6,7 @@ import subprocess
 import time
 import urllib.request
 
-from fleetsentinel_ingest.live.signaling import Signaling
+from simulation.control.signaling import Signaling
 from .messaging import ROOT, run, free_port
 
 

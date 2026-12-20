@@ -1,11 +1,4 @@
-"""온보드 WAL — 전송 전 durability를 위한 append-only 로컬 스풀.
-
-기존 gRPC 재생기의 로컬 보존 구현이다. 유지 범위는 `docs/sdd.md` S-7을 따른다.
-
-  영속화             → 그룹 커밋 fsync
-  재시작 시 재개     → 커밋 포인터
-  디스크 용량 제한   → 세그먼트 롤링 + 삭제
-  손상 꼬리 복구     → 레코드별 CRC
+"""gRPC 시뮬레이션에서 재전송할 레코드를 보관한다.
 
 ## 레코드 포맷
 
@@ -36,15 +29,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator, Literal
 
-HEADER = struct.Struct("<IIQB")  # len, crc32, seq, kind
+from fleetsentinel_ingest.clips import wal_format
+
+HEADER = wal_format.HEADER
+COMMIT_FILE = wal_format.COMMIT_FILE
+SEGMENT_SUFFIX = wal_format.SEGMENT_SUFFIX
 HEADER_SIZE = HEADER.size  # 17
 
 RecordKind = Literal[0, 1]
 KIND_SIGNAL = 0
-KIND_SEGMENT_REF = 1
+KIND_SEGMENT_REF = wal_format.KIND_SEGMENT_REF
 
-SEGMENT_SUFFIX = ".seg"
-COMMIT_FILE = "COMMIT"
 BOOT_FILE = "BOOT"
 DROPPED_FILE = "DROPPED"
 DROPPED_BODY = struct.Struct("<QQ")

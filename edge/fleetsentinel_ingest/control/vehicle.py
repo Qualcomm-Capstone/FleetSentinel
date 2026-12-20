@@ -44,7 +44,7 @@ def execute(collector, command, now):
 
 
 def _live(collector, command):
-    from ..live.sessions import validate_live_command
+    from ..live.contract import validate_live_command
 
     if collector.live_edge is None:
         raise ValueError("live media is disabled")
