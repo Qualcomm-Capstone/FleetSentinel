@@ -60,7 +60,7 @@ export function bearingDeg(from: LatLon, to: LatLon): number {
 // 위경도로 바꿔야 하는데, 그러려면 각 지도의 원점이 필요하다.
 //
 // 원점은 nuscenes-devkit `map_expansion/map_api.py`가 문서화한 **남서쪽 모서리** 값이다.
-// 백엔드(exploration/fleetsentinel_ingest/geo.py)와 **같은 상수·같은 방법**을 쓴다 —
+// 백엔드(edge/fleetsentinel_ingest/geo.py)와 **같은 상수·같은 방법**을 쓴다 —
 // 어긋나면 차량과 객체 메타데이터가 서로 다른 위치에 찍힌다.
 //
 // ⚠️ 커뮤니티에 떠도는 "보스턴 1.35배 스케일링"은 Web Mercator 축척계수(1/cos(lat))이며,

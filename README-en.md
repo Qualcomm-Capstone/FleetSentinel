@@ -56,7 +56,8 @@ After an unexpected stop, for example, the operator can review speed and steerin
 | Module | Responsibility |
 |---|---|
 | [edge](edge/) | Vehicle collection, MQTT delivery, clip uploads and live video |
-| [exploration](exploration/) | Webots simulation, nuScenes replay, and fleet commands |
+| [simulation](simulation/) | Webots simulation, nuScenes replay, and fleet commands |
+| [tests](tests/) | Edge unit tests and MQTT, WebRTC, and Webots integration tests |
 | [service-signaling](backend/service-signaling/) | SDP and ICE candidate exchange between vehicles and browsers |
 | [service-telemetry-ingestion](backend/service-telemetry-ingestion/) | MQTT batch validation, Kafka publishing and storage acknowledgments |
 | [service-clip-upload](backend/service-clip-upload/) | Clip uploads, PostgreSQL job tracking, and legacy gRPC ingestion |
@@ -72,12 +73,12 @@ After an unexpected stop, for example, the operator can review speed and steerin
 Install Python 3.12 and Webots R2025a on macOS. From the repository root, run the following commands to simulate driving, braking, and resuming without downloading a dataset.
 
 ```sh
-bash exploration/setup-venv.sh
+bash simulation/setup-venv.sh
 make simulator-demo
 make simulator-viewer
 ```
 
-The demo records six cameras, one LiDAR, and five radars to MCAP. The viewer command converts the recording for browser replay. [Sensor configuration and nuScenes replay](exploration/README.md)
+The demo records six cameras, one LiDAR, and five radars to MCAP. The viewer command converts the recording for browser replay. [Sensor configuration and nuScenes replay](simulation/README.md)
 
 <details>
 <summary>Watch live video and save a clip</summary>
@@ -85,7 +86,7 @@ The demo records six cameras, one LiDAR, and five radars to MCAP. The viewer com
 In addition to the Python environment above, install JDK 21, Node.js 22.12 or later in the 22.x series, Docker, and Go. The demo uses the gateway JAR, a local MinIO image, and the Docker network named `fleet`.
 
 ```sh
-exploration/.venv/bin/pip install -r exploration/requirements-live.txt
+simulation/.venv/bin/pip install -r simulation/requirements-live.txt
 npm ci --prefix frontend
 bash scripts/build-validation-minio.sh
 docker network inspect fleet >/dev/null 2>&1 || docker network create fleet
@@ -104,7 +105,7 @@ docker compose --env-file /dev/null -p fleet-live -f infra/live-media-compose.ym
 STUN_URL=stun:127.0.0.1:3478 TURN_URL=turn:127.0.0.1:3478 make simulator-live
 ```
 
-For standalone use, supply the same `SIGNALING_SECRET` (at least 32 characters) to the JAR built by `make signaling-build` and `exploration/scripts/live_control.py`. Pass `--signaling-url http://127.0.0.1:8096` to the controller and vehicle launcher. Configure `--stun-url` and `--turn-url` on the controller. Omitting signaling keeps MediaMTX-only mode. The local setup uses a single signaling instance. Remote use requires HTTPS, operator authentication and a reachable TURN host.
+For standalone use, supply the same `SIGNALING_SECRET` (at least 32 characters) to the JAR built by `make signaling-build` and `simulation/scripts/live_control.py`. Pass `--signaling-url http://127.0.0.1:8096` to the controller and vehicle launcher. Configure `--stun-url` and `--turn-url` on the controller. Omitting signaling keeps MediaMTX-only mode. The local setup uses a single signaling instance. Remote use requires HTTPS, operator authentication and a reachable TURN host.
 
 </details>
 

@@ -8,7 +8,7 @@ import java.util.Set;
 /**
  * 순서 없이 완료되는 Kafka 쓰기에서 CACK(Cumulative Acknowledgement)을 계산한다.
  *
- * <p>{@code exploration/fleetsentinel_ingest/shipping.py}의 {@code AckTracker}를 옮긴 것이다.
+ * <p>{@code edge/fleetsentinel_ingest/shipping.py}의 {@code AckTracker}를 옮긴 것이다.
  * 계약이 그쪽 테스트 13건으로 고정돼 있어 포팅은 같은 케이스를 옮기는 작업이 된다.
  *
  * <h2>CACK이 정확히 성립하는 이유</h2>

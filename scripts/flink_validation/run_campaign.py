@@ -28,8 +28,8 @@ import uuid
 from confluent_kafka import Producer
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "exploration"))
-sys.path.insert(0, str(ROOT / "exploration" / "scripts"))
+sys.path.insert(0, str(ROOT / "edge"))
+sys.path.insert(0, str(ROOT / "simulation" / "scripts"))
 
 from fleetsentinel_ingest.telemetry_codec import encode_signal, protobuf_bytes
 from fleetsentinel_ingest.nuscenes_source import extract_native_signals  # noqa: E402

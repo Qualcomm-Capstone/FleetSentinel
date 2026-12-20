@@ -56,7 +56,8 @@ Qualcomm 기업 연계 캡스톤 [AutoNotify](https://github.com/Qualcomm-Capsto
 | 모듈 | 역할 |
 |---|---|
 | [edge](edge/) | 차량 수집기, MQTT 전송, 클립 업로드, 라이브 송출 |
-| [exploration](exploration/) | Webots 시뮬레이션, nuScenes 재생, 관제 명령 처리 |
+| [simulation](simulation/) | Webots 시뮬레이션, nuScenes 재생, 관제 명령 처리 |
+| [tests](tests/) | 차량 수집기 단위 테스트와 MQTT·WebRTC·Webots 통합 테스트 |
 | [service-signaling](backend/service-signaling/) | 차량과 브라우저 간 SDP 및 ICE 후보 교환 |
 | [service-telemetry-ingestion](backend/service-telemetry-ingestion/) | MQTT 배치 검증, Kafka 기록, 저장 ACK 전송 |
 | [service-clip-upload](backend/service-clip-upload/) | 클립 업로드 제어, PostgreSQL 작업 관리, 기존 gRPC 수집 |
@@ -72,12 +73,12 @@ Qualcomm 기업 연계 캡스톤 [AutoNotify](https://github.com/Qualcomm-Capsto
 macOS에 Python 3.12와 Webots R2025a를 설치한 뒤 저장소 루트에서 실행합니다. 별도 주행 데이터 없이 주행·제동·재출발 장면을 기록할 수 있습니다.
 
 ```sh
-bash exploration/setup-venv.sh
+bash simulation/setup-venv.sh
 make simulator-demo
 make simulator-viewer
 ```
 
-`make simulator-demo`는 카메라 6대, LiDAR 1대, 레이더 5대의 데이터를 MCAP에 기록합니다. `make simulator-viewer`는 기록을 브라우저에서 재생할 수 있도록 변환합니다. [센서 구성과 nuScenes 재생 방법](exploration/README.md)
+`make simulator-demo`는 카메라 6대, LiDAR 1대, 레이더 5대의 데이터를 MCAP에 기록합니다. `make simulator-viewer`는 기록을 브라우저에서 재생할 수 있도록 변환합니다. [센서 구성과 nuScenes 재생 방법](simulation/README.md)
 
 <details>
 <summary>라이브 영상 시청과 구간 저장</summary>
@@ -85,7 +86,7 @@ make simulator-viewer
 앞서 만든 Python 환경 외에 JDK 21, Node.js 22.12 이상(22.x), Docker, Go가 필요합니다. 데모는 게이트웨이 JAR, 로컬 MinIO 이미지와 Docker의 `fleet` 네트워크를 사용합니다.
 
 ```sh
-exploration/.venv/bin/pip install -r exploration/requirements-live.txt
+simulation/.venv/bin/pip install -r simulation/requirements-live.txt
 npm ci --prefix frontend
 bash scripts/build-validation-minio.sh
 docker network inspect fleet >/dev/null 2>&1 || docker network create fleet
@@ -104,7 +105,7 @@ docker compose --env-file /dev/null -p fleet-live -f infra/live-media-compose.ym
 STUN_URL=stun:127.0.0.1:3478 TURN_URL=turn:127.0.0.1:3478 make simulator-live
 ```
 
-독립 실행 시 `make signaling-build`로 만든 JAR과 `exploration/scripts/live_control.py`에 동일한 32자 이상의 `SIGNALING_SECRET`을 주입합니다. 제어 서비스와 차량 실행기에 `--signaling-url http://127.0.0.1:8096`을 지정하고, 제어 서비스에서 `--stun-url`과 `--turn-url`을 선택합니다. 시그널링 URL을 생략하면 기존 MediaMTX 전용 모드로 동작합니다. 로컬 구성은 단일 시그널링 인스턴스를 사용합니다. 외부 차량에는 HTTPS, 운영자 인증과 외부에서 도달 가능한 TURN 주소가 필요합니다.
+독립 실행 시 `make signaling-build`로 만든 JAR과 `simulation/scripts/live_control.py`에 동일한 32자 이상의 `SIGNALING_SECRET`을 주입합니다. 제어 서비스와 차량 실행기에 `--signaling-url http://127.0.0.1:8096`을 지정하고, 제어 서비스에서 `--stun-url`과 `--turn-url`을 선택합니다. 시그널링 URL을 생략하면 기존 MediaMTX 전용 모드로 동작합니다. 로컬 구성은 단일 시그널링 인스턴스를 사용합니다. 외부 차량에는 HTTPS, 운영자 인증과 외부에서 도달 가능한 TURN 주소가 필요합니다.
 
 </details>
 

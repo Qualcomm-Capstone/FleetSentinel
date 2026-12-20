@@ -70,8 +70,8 @@ evidence/
 /docs/flink-validation-plan.md
 /docs/live-quality-test-plan.json
 /docs/raspberry-pi-edge-plan.md
-/exploration/scripts/local_live_backend.py
-/exploration/scripts/local_live_docker.py
+/simulation/scripts/local_live_backend.py
+/simulation/scripts/local_live_docker.py
 
 # Workstation monitoring configuration and downloaded agent
 /infra/observability/claim-check-compose.override.yml

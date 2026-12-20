@@ -100,7 +100,7 @@ kubectl kustomize k8s/overlays/gke/monitoring
 
 ## 실행
 
-저장소 루트에서 Bash로 실행한다. gcloud와 GKE 인증 플러그인, kubectl, Docker Desktop과 buildx, JDK, Python 3과 PyYAML, Node.js, OpenSSL이 필요하다. 차량 검증은 exploration의 기존 Python 가상환경을 쓴다.
+저장소 루트에서 Bash로 실행한다. gcloud와 GKE 인증 플러그인, kubectl, Docker Desktop과 buildx, JDK, Python 3과 PyYAML, Node.js, OpenSSL이 필요하다. 차량 검증은 simulation의 기존 Python 가상환경을 쓴다.
 
 초기 대상은 Git에서 제외한 `build/gke-lab/trial-target` 한 줄에 공백으로 구분한 `PROJECT_ID ACCOUNT_EMAIL BILLING_ACCOUNT_ID YYYYMMDD`로 고정한다. 마지막 필드는 체험 만료 전 배포를 막기 시작할 UTC 날짜다. 기존 환경은 이미 설정돼 있다. 계정과 프로젝트, 연결된 결제 계정, 날짜 검사는 체험 잔액 또는 요금제 변경 여부를 보장하지 않는다. 클러스터 생성과 재개 전 무료 체험 상태를 확인한다.
 

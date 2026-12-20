@@ -12,7 +12,7 @@ import urllib.parse
 import uuid
 from confluent_kafka import Producer
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "exploration"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "edge"))
 from fleetsentinel_ingest.telemetry_codec import encode_signal, protobuf_bytes
 
 

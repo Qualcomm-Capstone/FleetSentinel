@@ -59,7 +59,7 @@ flowchart TD
     REF -->|파일 참조| KAFKA
 ```
 
-차량 수집기는 신호·객체를 SQLite에 기록하고, 정책에 따라 전송할 관측을 outbox에 넣는다. MQTT는 차량 업링크와 명령 하행에 같은 연결을 쓰고, EMQX가 차량별 토픽·구독·세션을 관리한다. 기존 gRPC 경로는 WAL 재생과 누적 저장 확인(CACK)에 사용한다. [차량 데이터 수집과 재생](../exploration/README.md)
+차량 수집기는 신호·객체를 SQLite에 기록하고, 정책에 따라 전송할 관측을 outbox에 넣는다. MQTT는 차량 업링크와 명령 하행에 같은 연결을 쓰고, EMQX가 차량별 토픽·구독·세션을 관리한다. 기존 gRPC 경로는 WAL 재생과 누적 저장 확인(CACK)에 사용한다. [차량 데이터 수집과 재생](../simulation/README.md)
 
 ### 3.2 실시간 데이터 처리
 

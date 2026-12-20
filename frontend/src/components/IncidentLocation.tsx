@@ -4,7 +4,7 @@ import { regionName } from "../lib/fleetMap";
 export interface Position { timeMs: number; lat: number; lon: number; region: string }
 const GeographicMap = lazy(() => import("./IncidentStreetMap"));
 
-// ENU ground plan from exploration/webots/worlds/fleet_sensors.wbt, in metres.
+// ENU ground plan from simulation/webots/worlds/fleet_sensors.wbt, in metres.
 function testTrackPoint(p: Position) {
   const referenceLat = 37.5665;
   const radians = Math.PI / 180;

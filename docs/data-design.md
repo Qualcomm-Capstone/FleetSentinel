@@ -16,7 +16,7 @@
 
 **Rerun**으로 약 20초 길이의 `scene-0061`을 재생한 화면이다.
 
-![scene-0061의 Rerun 재생: 전방 카메라, LiDAR와 객체 주석, 속도와 조향 그래프](../exploration/assets/data-rerun-scene-0061.png)
+![scene-0061의 Rerun 재생: 전방 카메라, LiDAR와 객체 주석, 속도와 조향 그래프](../simulation/assets/data-rerun-scene-0061.png)
 
 *scene-0061 재생 화면. 위쪽은 전방 카메라와 3D 공간, 아래쪽은 속도·조향 그래프다.
 원천: nuScenes / Motional.*
@@ -27,7 +27,7 @@
 - **신호 그래프:** ego_pose 시각에 가장 가까운 CAN 값을 연결해 속도·조향 변화를 표시한다.
 
 타임라인을 이동하며 같은 구간의 영상·점군·신호를 확인한다.
-재생본 생성과 실행은 [탐색 도구 안내](../exploration/README.md#실행)를 따른다.
+재생본 생성과 실행은 [시뮬레이션 실행 안내](../simulation/README.md#실행)를 따른다.
 
 ### 1.2 데이터 분류와 레코드 단위
 
@@ -273,7 +273,7 @@ Webots 데모는 카메라 6대(각 12 Hz), 32채널 LiDAR 1대(20 Hz), 레이�
 시뮬레이션 시각으로 기록한다. 카메라 기본 인코딩은 프레임별 BGRA/LZ4다. LiDAR는
 `x/y/z`와 레이어, 점별 시각을 저장하고 레이더는 거리·방위각·방사 속도·수신 전력을 보존한다.
 센서가 제공하지 않는 LiDAR 반사 강도나 레이더의 3차원 속도 성분은 생성하지 않는다.
-[Webots 센서 구성](../exploration/README.md#webots-nuscenes-기준-센서-구성) · [센서 인코딩](../edge/fleetsentinel_ingest/webots_source.py)
+[Webots 센서 구성](../simulation/README.md#webots-nuscenes-기준-센서-구성) · [센서 인코딩](../edge/fleetsentinel_ingest/webots_source.py)
 
 ---
 
@@ -282,7 +282,7 @@ Webots 데모는 카메라 6대(각 12 Hz), 32채널 LiDAR 1대(20 Hz), 레이�
 기존 v1.0-mini 10장면의 관측 수와 원시 센서 파일 크기를 기록했다.
 재현에는 v1.0-mini 메타데이터와 해당 센서 파일, CAN bus 확장이 필요하다.
 원시 센서·객체는 장면 스팬 합 **196.5초**, 신호는 **199.5초**를 기준으로 계산했다.
-KiB = 1,024 B, MiB = 1,024 KiB다. [측정 스크립트](../exploration/scripts/measure_dataset.py)
+KiB = 1,024 B, MiB = 1,024 KiB다. [측정 스크립트](../simulation/scripts/measure_dataset.py)
 
 ### 4.1 원시 센서: 12채널, 25.89 MiB/s
 
@@ -306,7 +306,7 @@ LiDAR 한 채널이 원시 데이터 크기의 약 절반을 차지한다.
 - **카메라 6채널:** 11.8~11.9 Hz, 평균 157.8~183.2 KiB/파일. 전방·후방과 각각의 좌우 채널.
 - **레이더 5채널:** 13.4~13.7 Hz, 평균 5.4~9.1 KiB/파일. 전방·좌우 전후방 채널.
 
-전체 발생량은 **158.8 파일/s**다. 상세 채널별 수치는 [측정 스크립트](../exploration/scripts/measure_dataset.py)로 확인한다.
+전체 발생량은 **158.8 파일/s**다. 상세 채널별 수치는 [측정 스크립트](../simulation/scripts/measure_dataset.py)로 확인한다.
 
 </details>
 
@@ -515,7 +515,7 @@ Flink 저장 잡은 Kafka 헤더와 형식을 검증한 뒤 `kind`에 맞춰 Pro
 스키마에는 `SINK_WRITE_FAILURE`도 정의되어 있다. 현재 ClickHouse 배치 쓰기에서 오류가
 발생하면 저장 잡이 실패하고 체크포인트에서 복구한다. 서버의 클립 무결성 오류는 업로드 작업 상태에서 확인한다. [DLQ 직렬화](../flink-pipeline/src/main/java/io/fleetsentinel/pipeline/DlqSerializationSchema.java) ·
 [ClickHouse 쓰기](../flink-pipeline/src/main/java/io/fleetsentinel/pipeline/sink/ClickHouseSink.java) ·
-[DLQ 확인 스크립트](../exploration/scripts/verify_kafka.py)
+[DLQ 확인 스크립트](../simulation/scripts/verify_kafka.py)
 
 ---
 
@@ -706,7 +706,7 @@ Webots 원본의 `/signals/*`에는 위치·IMU·차량 상태를 JSON으로 적
 
 ## 10. 검증
 
-아래는 기존 검증 기록이다. 원시 센서와 좌표를 다시 대조하려면 v1.0-mini 데이터가 필요하다. 재현 경로는 [변환·검증 실행 안내](../exploration/README.md#실행)를 따른다.
+아래는 기존 검증 기록이다. 원시 센서와 좌표를 다시 대조하려면 v1.0-mini 데이터가 필요하다. 재현 경로는 [변환·검증 실행 안내](../simulation/README.md#실행)를 따른다.
 
 ### 10.1 좌표 변환
 
@@ -719,7 +719,7 @@ Python과 Flink의 변환 결과를 624개 좌표에서 대조했다.
 `verify_mcap.py`의 오프라인 변환본 검증에서 scene-0061·0103·0553의 키프레임과 스윕
 **총 9,197개 파일**이 원천 `sample_data`의 메시지 수와 일치했다. 검증 스크립트는 MCAP의
 인덱스, 중간 구간 읽기, 카메라 JPEG 매직도 검사한다.
-[오프라인 MCAP 검증 코드](../exploration/scripts/verify_mcap.py)
+[오프라인 MCAP 검증 코드](../simulation/scripts/verify_mcap.py)
 
 ### 10.3 박스 축과 점 개수
 
@@ -737,6 +737,6 @@ Python과 Flink의 변환 결과를 624개 좌표에서 대조했다.
 
 ## 참고
 
-- [시스템 설계](sdd.md) · [차량 데이터 수집과 재생](../exploration/README.md)
+- [시스템 설계](sdd.md) · [차량 데이터 수집과 재생](../simulation/README.md)
 - [nuScenes 논문](https://arxiv.org/abs/1903.11027) · [공식 스키마](https://github.com/nutonomy/nuscenes-devkit/blob/master/docs/schema_nuscenes.md)
 - [CAN bus 확장](https://github.com/nutonomy/nuscenes-devkit/blob/master/python-sdk/nuscenes/can_bus/README.md) · [지도 원점 좌표](https://github.com/nutonomy/nuscenes-devkit/blob/master/python-sdk/nuscenes/map_expansion/map_api.py)

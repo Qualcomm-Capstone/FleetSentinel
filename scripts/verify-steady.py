@@ -11,8 +11,8 @@ import urllib.request
 import uuid
 from confluent_kafka import Producer
 
-sys.path.insert(0, str(Path('exploration').resolve()))
-sys.path.insert(0, str(Path('exploration/scripts').resolve()))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT / "edge"), str(ROOT / "simulation/scripts")]
 from fleetsentinel_ingest.telemetry_codec import encode_signal, protobuf_bytes
 from fleetsentinel_ingest.nuscenes_source import extract_native_signals
 from ship_to_gateway import _signal_row

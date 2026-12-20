@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 source "$(dirname "$0")/common.sh"
-boot=$(PYTHONPATH=exploration exploration/.venv/bin/python scripts/gke/probe.py)
+boot=$(PYTHONPATH=edge simulation/.venv/bin/python scripts/gke/probe.py)
 echo "120 MQTT records, zero pending. Checking ClickHouse for $boot"
 fleet exec -i deploy/flink-validation -c validation -- python - "$boot" <<'PY'
 import os, sys, time, urllib.request as http, uuid
