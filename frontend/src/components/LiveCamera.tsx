@@ -354,16 +354,21 @@ export function LiveCamera({ vehicle }: { vehicle: string }) {
       // sampling. Detect a persistent decoder backlog before it consumes that
       // margin; a single inter-frame gap alone does not force a reconnect.
       // A slow simulator's clock offset cannot be fixed by reconnecting.
-      // Missing new frames still triggers the independent 3s timeout below.
+      // Missing frames have their own timeout below.
       const backlog = (latestFrame.current?.capturedWallUs != null || value.edge?.source_clock !== "simulation") &&
         ((latestFrame.current?.ageMs ?? 0) > 500 || age > 1000);
       laggingSince.current = backlog ? (laggingSince.current ?? now) : null;
       const last = latestFrame.current?.shownMs ?? retryAt.current;
       if (now - last > 1000 && !value.edge?.source_ended) setStatus("화면 갱신 지연");
-      const delayed = laggingSince.current !== null && now - laggingSince.current >= 1000;
+      // Replacing a connected peer discards its RTCP history mid-probe.
+      // Allow the shared camera to switch first, while keeping the original
+      // retry deadlines for a failed transport or a single viewer.
+      const checkingUplink = value.route === "peer" && value.shared_camera && receiver.current?.connected;
+      const delayed = laggingSince.current !== null && now - laggingSince.current >= (checkingUplink ? 6000 : 1000);
       // aiortc answers a fresh offer on a new connection after a network change.
       // Leave time to gather TURN candidates at both ends before retrying.
-      const retryMs = value.route === "peer" && (!latestFrame.current || last < retryAt.current) ? 15_000 : 3000;
+      const starting = value.route === "peer" && (!latestFrame.current || last < retryAt.current);
+      const retryMs = starting ? 15_000 : checkingUplink ? 6000 : 3000;
       if ((now - Math.max(last, retryAt.current) > retryMs || (delayed && now - retryAt.current > retryMs))
         && !value.edge?.source_ended) {
         connect(value, value.route === "mediamtx" && receiver.current?.route === "peer");

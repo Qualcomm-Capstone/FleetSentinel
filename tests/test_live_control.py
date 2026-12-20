@@ -218,6 +218,21 @@ def test_only_fresh_live_sync_can_trigger_media_handover(control):
     assert service.connection.sent[-1][1] == command
 
 
+def test_reconnect_grace_applies_only_to_active_viewers_of_the_same_camera(control):
+    from types import SimpleNamespace
+
+    service, _ = control
+    service.sessions.direct = True
+    service.signaling = SimpleNamespace(ice_servers=lambda: [])
+    first = service.sessions.start("v1")
+    service.sessions.start("v1", "CAM_BACK")
+    assert not service.view(first["id"])["shared_camera"]
+    second = service.sessions.start("v1")
+    assert service.view(first["id"])["shared_camera"]
+    service.sessions.stop(second["id"])
+    assert not service.view(first["id"])["shared_camera"]
+
+
 def test_immediate_congestion_notification_is_stream_scoped_fresh_and_idempotent(control):
     from fleetsentinel_ingest.live_sessions import peer_tag
 

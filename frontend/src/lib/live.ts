@@ -6,6 +6,7 @@ export interface LiveView {
   stream?: string;
   whep_url?: string;
   route?: "peer" | "mediamtx";
+  shared_camera?: boolean;
   ice_servers?: RTCIceServer[];
   ended: string | null;
   expires_ms: number;
@@ -107,6 +108,7 @@ export class LiveReceiver {
   }
 
   get route() { return this.view.route; }
+  get connected() { return this.pc?.connectionState === "connected"; }
 
   attach(video: HTMLVideoElement) {
     video.srcObject = this.video.srcObject;

@@ -119,6 +119,9 @@ class LiveControl:
         value["cameras"] = self.sessions.cameras
         if value.get("route") == "peer":
             value["ice_servers"] = self.signaling.ice_servers()
+            value["shared_camera"] = any(
+                c["stream"] == value["stream"] and c["viewers"] >= 2
+                for c in self.sessions.desired(value["vehicle"]))
         elif value.get("stream"):
             value["whep_url"] = self.media_url + "/" + value["stream"] + "/whep"
         value["edge"] = self.reports.get(value["vehicle"], {}).get("live")
