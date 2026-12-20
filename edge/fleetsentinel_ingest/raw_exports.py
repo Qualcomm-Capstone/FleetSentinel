@@ -35,8 +35,11 @@ def validate_export(command):
 
 
 class RawExports:
-    def __init__(self, raw_store, *, source_context=None):
+    def __init__(self, raw_store, *, source_context=None, capture_end_us=None):
         self.raw = raw_store
+        # Only the selected interval follows the source timeline. Retention
+        # and live viewer leases still run on the store's wall clock.
+        self.capture_end_us = capture_end_us if capture_end_us is not None else raw_store.clock_us
         self.store, self.db = raw_store.telemetry, raw_store.db
         self.stop_event = threading.Event()
         self.thread = None
@@ -101,7 +104,7 @@ class RawExports:
 
     def request(self, command, *, context=None):
         validate_export(command)
-        if command["end_us"] > self.raw.clock_us():
+        if command["end_us"] > self.capture_end_us():
             raise ValueError("export requires an already captured interval")
         request = command["command_id"]
         params = (str(self.raw.root), command["mode"], command.get("camera") if command["mode"] == "video" else None,

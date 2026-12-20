@@ -36,6 +36,9 @@ def run_controller(args):
             lock.write("Webots owns this state. Remove only after the controller exits.\n")
             lock.flush()
             store = stack.enter_context(TelemetryStore(args.state_dir / f"{args.vehicle}.sqlite", args.vehicle))
+            # MCAP and the viewer use simulation timestamps. Webots can advance
+            # faster than wall time, even while a viewer is saving a clip.
+            recorded_until_us = 0
             raw = RawStore(store, args.state_dir / "raw", max_bytes=args.raw_max_bytes,
                 incident_max_bytes=getattr(args, "raw_incident_max_bytes", None) if getattr(args, "raw_incident_max_bytes", None) is not None else "auto")
             runtime = live = exports = uploader = None
@@ -61,7 +64,10 @@ def run_controller(args):
                         collector.clip_uploader = uploader
                         uploader.start()
                         stack.callback(uploader.close)
-                        exports = RawExports(raw, source_context={"source": "webots", "perception_source": "simulation_ground_truth"})
+                        exports = RawExports(
+                            raw, capture_end_us=lambda: recorded_until_us,
+                            source_context={"source": "webots", "perception_source": "simulation_ground_truth"},
+                        )
                         collector.raw_exports = exports
                         exports.start()
                         stack.callback(exports.close)
@@ -276,6 +282,8 @@ def run_controller(args):
                                    annotation_origin="simulation_ground_truth", objects=objects)
                     recorder.append(stamp, "/perception/objects", json.dumps(payload).encode(), message_encoding="json")
                     counts["ground_truth"] += 1
+                # Export intervals are half-open and include the last recorded frame.
+                recorded_until_us = stamp + 1
                 raw.prune()
                 lag = max(0, time.monotonic() - started - elapsed)
                 max_lag = max(max_lag, lag)

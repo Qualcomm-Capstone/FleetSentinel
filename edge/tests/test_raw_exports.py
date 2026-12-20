@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from mcap.reader import make_reader
 
 from google.protobuf.descriptor_pb2 import FileDescriptorSet
@@ -23,6 +25,20 @@ def messages(files):
 
 def request(request_id="save-1", mode="video"):
     return dict(command_id=request_id, mode=mode, camera="CAM_FRONT", start_us=100, end_us=301)
+
+
+def test_export_uses_recorded_interval_even_when_source_runs_ahead_of_wall_time(tmp_path):
+    with TelemetryStore(tmp_path / "edge.sqlite", "v1") as store:
+        raw = RawStore(store, tmp_path / "raw", clock_us=lambda: 125)
+        recorder = RawRecorder(raw)
+        recorder.append(100, "/camera/CAM_FRONT", b"first")
+        recorder.append(300, "/camera/CAM_FRONT", b"last")
+        recorder.close()
+        exports = RawExports(raw, capture_end_us=lambda: 301)
+        with pytest.raises(ValueError, match="already captured"):
+            exports.request(dict(request(), end_us=302))
+        assert exports.request(request())["state"] == "QUEUED"
+        assert raw.clock_us() == 125
 
 
 def test_video_export_uses_fsynced_open_prefix_and_preserves_exact_bytes(tmp_path):
