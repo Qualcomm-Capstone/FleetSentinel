@@ -48,6 +48,7 @@ class ObjectTransport:
         self._shutdown = False
 
     def set_live_priority(self, active):
+        """라이브 송출이 시작되면 전송 중인 파일 조각부터 중단해 차량 업링크를 확보한다."""
         was_active = self.live_priority.is_set()
         self.live_priority.set() if active else self.live_priority.clear()
         if active and not was_active:
@@ -162,6 +163,8 @@ def build_manifest(file):
 
 
 class ClipUploader(BackgroundWorker):
+    """한 번에 파일 하나의 업로드를 진행한다. 조각 전송이 끝난 뒤에도 서버의 완료 응답까지 원본을 보호한다."""
+
     def __init__(self, store, raw_store, transport, *, clock_us=None, jitter=random.random):
         self.store, self.raw_store, self.transport = store, raw_store, transport
         self.clock_us = clock_us or (lambda: time.time_ns() // 1000)
@@ -280,6 +283,7 @@ class ClipUploader(BackgroundWorker):
                 return
 
             path = "/" + quote(job["id"], safe="")
+            # 중단된 동안 서버의 업로드 ID가 바뀌었을 수 있어 다음 조각을 보내기 전에 확인한다.
             self._accept_view(file["id"], local, self.transport.control("GET", path), reset_attempts=False)
             job = local.job
             if job["state"] != "UPLOADING":
@@ -304,6 +308,7 @@ class ClipUploader(BackgroundWorker):
             local.transition("UPLOADING")
             self.uploads.save(file["id"], local)
         except UploadYielded:
+            # 라이브로 중단된 조각은 실패 횟수를 늘리지 않고 송출이 끝나면 다시 보낸다.
             local.transition("QUEUED", attempts=local.attempts)
             self.uploads.save(file["id"], local)
         except (OSError, http.client.HTTPException, HttpFailure, ValueError, KeyError, TypeError) as exc:

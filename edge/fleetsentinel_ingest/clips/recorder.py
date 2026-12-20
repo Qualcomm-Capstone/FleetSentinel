@@ -173,6 +173,7 @@ class RawRecorder:
         if not isinstance(data, bytes) or not isinstance(topic, str) or not topic:
             raise ValueError("raw payload must be bytes with a nonempty topic")
         channel_metadata = dict(channel_metadata or {})
+        # MCAP 메시지 한 건에는 본문 외에 레코드 헤더 9바이트와 고정 필드 22바이트가 들어간다.
         message_bytes = 31 + len(data)
         if self._fp and timestamp_us - self._start >= self.rotation_us:
             self.close()
@@ -182,6 +183,7 @@ class RawRecorder:
             channel_bytes = self._channel_size(topic, message_encoding, schema, channel_metadata)
         if self._fp is None:
             self._count, self._channels, self._channel_bytes, self._camera_ranges = 0, {}, {}, {}
+            # 메타데이터에 따라 헤더 길이가 달라진다. 실제 파일을 만들기 전에 첫 메시지까지 들어갈지 확인한다.
             probe = io.BytesIO()
             _writer(probe, self._metadata())
             header_bytes = probe.tell()
@@ -225,6 +227,7 @@ class RawRecorder:
         if self._fp is None:
             return
 
+        # 아직 쓰지 않은 종료 레코드의 공간도 미리 잡아 두어 파일을 닫을 때 용량 한도를 넘지 않게 한다.
         self.store.update_open(self._file_id, self._last + 1, self._fp.tell() + TAIL_BYTES, self._metadata())
 
     def tick(self, timestamp_us):
@@ -256,6 +259,7 @@ class RawRecorder:
 
 
 def recover_file(store, file_id, metadata):
+    """마지막으로 온전히 읽은 레코드까지만 남기고 MCAP 종료 정보를 다시 쓴다. 메시지가 없으면 유실로 표시한다."""
     partial, final = store._path(file_id, ".partial"), store._path(file_id)
     path = partial if partial.exists() else final
     channels, channel_bytes, count, first, last, valid_end = {}, {}, 0, None, None, 0

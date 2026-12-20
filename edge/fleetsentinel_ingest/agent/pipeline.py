@@ -13,6 +13,8 @@ INPUT_LIMIT = 128
 
 
 class EdgeRuntime:
+    """한 번에 처리할 입력 수를 제한해 센서가 계속 데이터를 보내도 MQTT 응답을 주기적으로 처리한다."""
+
     def __init__(self, collector, connection, samples):
         self.collector, self.connection, self.samples = collector, connection, samples
         self.store = collector.store
@@ -34,6 +36,7 @@ class EdgeRuntime:
         )
 
     def tick(self, now_ms, monotonic_ms):
+        # 서버가 저장을 확인한 배치부터 비워 새 신호가 들어갈 공간을 확보한다.
         self._receive_commands_and_acks()
         if self.unadmitted:
             self._flush(now_ms, monotonic_ms)
@@ -67,6 +70,7 @@ class EdgeRuntime:
             if self.blocked:
                 LOG.info("Sensor admission resumed")
                 self.blocked = False
+            # 커밋된 만큼만 제거한다. 남은 샘플은 처음 수신한 시각과 순서를 유지한 채 다시 시도한다.
             for _ in range(count):
                 self.pending.popleft()
             remaining -= count
@@ -125,6 +129,7 @@ class EdgeRuntime:
 
     def _send(self, now_ms):
         if not getattr(self.connection, "online", True):
+            # 연결이 복구되면 이전 재시도 시한을 기다리지 않고 미확인 배치부터 보낸다.
             self.pump.next_send.clear()
             return
         try:

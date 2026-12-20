@@ -23,6 +23,7 @@ class Recording:
 
     @property
     def limit(self) -> int:
+        # 녹화 중인 파일 크기에는 아직 쓰지 않은 종료 레코드의 예약 공간이 포함돼 있다.
         return self.size - TAIL_BYTES if self.state == "OPEN" else self.size
 
     def snapshot(self) -> str:
@@ -38,6 +39,8 @@ class Recording:
 
 
 class ExportStore:
+    """내보내기 요청을 수락할 때 원본 파일의 읽기 범위와 함께 담을 신호의 행 ID를 고정한다."""
+
     def __init__(self, raw: RawStore):
         self.raw = raw
         self.root = str(raw.root)
@@ -256,6 +259,7 @@ class ExportStore:
             self.raw._finish_delete(file_id)
 
     def next_job(self):
+        """재시작 시 PACKAGING에 머문 요청도 다시 꺼내 기존 원본으로 출력을 재생성한다."""
         with self.store.lock:
             return self.db.execute(
                 """
@@ -278,12 +282,14 @@ class ExportStore:
             self.db.execute("DELETE FROM raw_export_reservations WHERE request_id = ?", (request,))
 
     def fail(self, request, error):
+        """재시도할 수 있도록 원본 보호와 출력 공간 예약을 유지한다."""
         with self.store.atomic():
             self.db.execute(
                 "UPDATE raw_exports SET state = 'FAILED', error = ? WHERE id = ?", (error, request)
             )
 
     def has_pending(self) -> bool:
+        """거절된 요청은 제외한다. READY 상태라도 모든 출력 파일의 수신증이 있어야 전송이 끝난 것으로 본다."""
         with self.store.lock:
             return (
                 self.db.execute(

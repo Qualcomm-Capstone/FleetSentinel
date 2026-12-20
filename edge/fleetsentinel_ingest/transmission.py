@@ -4,6 +4,8 @@ from .live.contract import LIVE_CHANNELS
 
 
 class TransmissionScheduler:
+    """채널의 첫 대기 샘플이 전송 주기를 채우면 그동안 쌓인 샘플을 한꺼번에 전송 대상으로 지정한다."""
+
     def __init__(self, collector):
         self.collector = collector
         self.store = collector.store
@@ -24,16 +26,20 @@ class TransmissionScheduler:
                     continue
 
                 interval = policy.interval(now_ms, channel)
+                # 라이브 화면에 겹쳐 표시할 신호만 더 자주 보내 영상과의 시차를 줄인다.
                 if watching and channel in LIVE_CHANNELS:
                     interval = min(interval, 100)
 
                 if now_ms >= oldest + interval:
                     self.store.release_channel(channel, max(100, interval))
 
+        # 이미 전송 대상으로 지정한 신호는 새 입력이 없어도 다음 호출에서 이어서 옮긴다.
         return self.store.enqueue_ready(limit)
 
 
 class RawTransmissionScheduler:
+    """원본 녹화 파일을 닫을 시점을 정한다. 실제 업로드 여부는 클립 요청에 따라 결정된다."""
+
     def __init__(self, collector, recorder, *, min_segment_ms=1000):
         if type(min_segment_ms) is not int or min_segment_ms < 0:
             raise ValueError("raw minimum segment duration must be a nonnegative integer")

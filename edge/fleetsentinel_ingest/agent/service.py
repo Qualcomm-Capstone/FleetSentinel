@@ -101,6 +101,7 @@ def serve(settings, *, exit_on_eof=True):
 
 
 def _process(agent, receiver, reporter, stopping, exit_on_eof):
+    """종료 요청을 받으면 새 입력을 끊고 이미 읽은 신호를 로컬 DB에 기록할 시간을 준다."""
     runtime = agent.runtime
     deadline = None
     while True:
@@ -112,6 +113,7 @@ def _process(agent, receiver, reporter, stopping, exit_on_eof):
         if deadline is None and exit_on_eof and receiver.eof and not agent.replay:
             deadline = time.monotonic() + DRAIN_SECONDS
         if deadline is not None:
+            # DB에 남은 미확인 배치는 재시작 후에도 보낼 수 있어 서버 응답까지 기다리지는 않는다.
             if not receiver.buffer and not runtime.unadmitted:
                 return
             if time.monotonic() >= deadline:

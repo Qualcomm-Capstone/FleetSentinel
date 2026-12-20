@@ -93,6 +93,7 @@ class TelemetryStore:
 
     @contextmanager
     def atomic(self, *, require_outermost=False):
+        """같은 스레드의 중첩 호출은 하나의 트랜잭션에 참여한다. 최상위 호출만 커밋하거나 롤백한다."""
         with self.lock:
             if require_outermost and self.db.in_transaction:
                 raise RuntimeError("observation batch must own its transaction")
@@ -190,6 +191,7 @@ class TelemetryStore:
             return seq
 
     def batch(self, stream):
+        """응답을 받기 전에 새 신호가 쌓여도 재전송할 배치의 순번 범위와 바이트는 그대로 유지한다."""
         with self.atomic():
             row = self.db.execute("SELECT wire FROM batches WHERE stream=?", (stream,)).fetchone()
             if row:
@@ -233,6 +235,7 @@ class TelemetryStore:
             if not row:
                 return False
             batch = Batch.parse(row[0], f"fleet/v1/{self.vehicle_id}/up/{ack['stream']}")
+            # 늦게 도착한 이전 배치의 ACK가 현재 배치까지 지우지 않도록 응답 전체를 대조한다.
             if canonical(ack) != canonical(ack_for(batch)):
                 return False
             self.db.execute(
@@ -263,6 +266,7 @@ class TelemetryStore:
         self.record_local_many(((kind, payload, delivery, sensor_time_us),), now_ms)
 
     def record_local_many(self, records, now_ms):
+        """원본은 ring에 한 번만 기록하고 전송을 기다리는 동안에는 행 ID로 참조한다."""
         with self.atomic():
             for kind, payload, delivery, sensor_time_us in records:
                 cursor = self.db.execute(
@@ -276,6 +280,7 @@ class TelemetryStore:
                     )
             self.prune_ring(now_ms)
             size = self.db.execute("SELECT bytes FROM usage WHERE name='ring'").fetchone()[0]
+            # 전송이나 영상 내보내기에 쓰일 원본은 남긴다. 지울 행이 없으면 새 입력을 롤백한다.
             while size > self.max_ring_bytes:
                 row = self.db.execute(
                     "SELECT id,length(payload) FROM ring "
@@ -302,6 +307,7 @@ class TelemetryStore:
             )
 
     def defer_history(self, start_ms, end_ms):
+        """요청 시점에 남아 있는 이력을 고정한다. 겹치는 구간은 같은 행을 한 번만 예약한다."""
         with self.atomic():
             self.db.execute(
                 "INSERT OR IGNORE INTO history_pending SELECT id FROM ring "

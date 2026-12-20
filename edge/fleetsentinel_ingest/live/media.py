@@ -71,6 +71,8 @@ def read_timing(image):
 
 
 class LatestFrames:
+    """카메라별로 가장 최근 프레임만 남겨 느린 시청자 때문에 미리 보기 지연이 쌓이지 않게 한다."""
+
     def __init__(self, clock=time.monotonic):
         self.lock = threading.Lock()
         self.frames = {}
@@ -106,6 +108,8 @@ def validate_endpoints(media_url, signaling_url):
 
 
 class LiveEdge(BackgroundWorker):
+    """관제에서 받은 live_sync 명령에 맞춰 카메라별로 시청자 연결과 MediaMTX 송출을 관리한다."""
+
     def __init__(
         self,
         store,
@@ -140,11 +144,13 @@ class LiveEdge(BackgroundWorker):
         self.encoding = {}
 
     def _share_rates(self):
+        """연결별로 감당할 수 있는 송신률을 계산한 뒤 같은 카메라와 화질을 사용하는 연결끼리 인코더를 공유한다."""
         from fleetsentinel_ingest.live.codec import PreviewLayer
 
         if not self.publishers:
             self.layers.clear()
             return
+        # 인코딩을 공유해도 영상 데이터는 연결마다 따로 보내므로 업링크 예산은 연결 수로 나눈다.
         ceiling = min(self.stream_bps, self.uplink_bps // len(self.publishers))
         now = time.monotonic()
         rates = {}
@@ -184,6 +190,7 @@ class LiveEdge(BackgroundWorker):
         for group, keys in groups.items():
             layer = self.layers.get(group) or PreviewLayer(self.encoder_backend, group[1])
             active[group] = layer
+            # 같은 화질 그룹 안에서는 가장 느린 연결도 받을 수 있는 속도로 인코딩한다.
             target = min(rates[k] for k in keys)
             if layer.low:
                 target = min(500_000, target)
@@ -229,6 +236,7 @@ class LiveEdge(BackgroundWorker):
             )
 
     def _notify_congestion(self, desired, channels):
+        """같은 카메라를 보는 두 명 이상에게 혼잡이 재현되면 관제에 알린다. 송출 경로는 관제 명령에 따라 바꾼다."""
         now = time.monotonic()
         active = {}
         for channel in channels:
@@ -236,6 +244,7 @@ class LiveEdge(BackgroundWorker):
                 continue
             histories = {p: self.pressure[p] for p in channel["peers"] if p in self.pressure}
             ready = {p: level for p, h in histories.items() if (level := h.ready(now))}
+            # 송신률을 낮추기 전 수준까지 잠시 올려 손실이나 지연이 다시 나타나는지 확인한다.
             if len(ready) >= 2:
                 for peer, severity in ready.items():
                     key = (channel["camera"], peer)
@@ -334,6 +343,7 @@ class LiveEdge(BackgroundWorker):
         while not self.stop_event.is_set() and track.readyState == "live":
             layer = track.layer
             if layer.sequence > track.sequence and layer.capture_us > track.last:
+                # 중간 프레임을 놓쳤으면 다음 키프레임부터 다시 보내야 수신기가 화면을 복원할 수 있다.
                 if layer.packet.is_keyframe or (layer.sequence == track.sequence + 1 and not track.needs_key):
                     track.sequence = layer.sequence
                     track.last = layer.capture_us
@@ -363,6 +373,7 @@ class LiveEdge(BackgroundWorker):
         raise MediaStreamError
 
     async def _publish(self, camera, stream, publish_token, peer=None):
+        """시청자와 연결할 때는 ICE가 직접 연결과 TURN 중 경로를 고른다. MediaMTX에는 WHIP으로 송출한다."""
         import aiohttp
         from aiortc import (
             RTCConfiguration,
@@ -520,6 +531,7 @@ class LiveEdge(BackgroundWorker):
                 self.uplink_bps = desired.get("uplink_bps", 6_000_000)
                 self.stream_bps = desired.get("stream_bps", 2_000_000)
                 self._notify_congestion(desired, active)
+                # 전환 중에는 기존 시청자 연결과 새 MediaMTX 송출이 한 카메라에 동시에 존재할 수 있다.
                 wanted = {}
                 for channel in active:
                     camera = channel["camera"]

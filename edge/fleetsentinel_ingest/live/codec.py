@@ -23,6 +23,7 @@ class LiveRecoveryBudget:
 
     def allow(self, packet, newest_timestamp, bitrate):
         now = self.clock()
+        # 송신률의 20%를 재전송에 배정한다. 비트를 바이트로 바꾸면 초당 예산은 bitrate × 0.2 ÷ 8이다.
         self.credit = min(2400, self.credit + (now - self.updated) * bitrate / 40)
         self.updated = now
         key = (packet.sequence_number, packet.timestamp)
@@ -31,6 +32,7 @@ class LiveRecoveryBudget:
             self.nacked += 1
             if len(self.requested) > RTP_HISTORY_SIZE:
                 del self.requested[next(iter(self.requested))]
+        # RTP 시각이 32비트 경계를 넘어도 경과 시간을 구한다. 90 kHz 기준으로 27,000틱은 300ms다.
         age = (newest_timestamp - packet.timestamp) & 0xFFFFFFFF
         cost = len(packet.payload) + 80
         if age > 27_000 or key in self.retried or cost > self.credit:
@@ -114,6 +116,8 @@ class VideoToolboxH264Encoder(LiveH264Encoder):
 
 
 class PreviewLayer:
+    """같은 카메라와 화질을 선택한 시청자들이 인코더와 최신 H.264 패킷을 공유한다."""
+
     def __init__(self, backend, low):
         if backend not in ("software", "videotoolbox"):
             raise ValueError("unknown vehicle encoder backend")
@@ -128,6 +132,7 @@ class PreviewLayer:
     def due(self, capture_us):
         if self.capture_us < 0:
             return True
+        # 400 kbps 미만에서는 프레임당 쓸 수 있는 데이터를 늘리기 위해 초당 약 6장으로 제한한다.
         interval = 166_666 if self.target_bitrate < 400_000 else 1
         return capture_us - self.capture_us >= interval
 
@@ -148,6 +153,7 @@ class PreviewTrack(aiortc.VideoStreamTrack):
 
     def select(self, layer):
         self.target_bitrate = layer.target_bitrate
+        # 화질을 바꾸면 이전 인코더의 참조 프레임을 쓸 수 없어 새 키프레임부터 전달한다.
         if self.layer is not layer:
             self.layer = layer
             self.needs_key = True

@@ -50,6 +50,7 @@ def _live(collector, command):
     previous = json.loads(collector.store.get_meta("live_desired") or "{}")
     if command["version"] <= previous.get("version", 0):
         raise ValueError("stale live version")
+    # 응답에는 명령 수신 시점의 상태를 담는다. 송출 스레드는 다음 주기에 새 경로를 적용한다.
     status = collector.live_edge.status()
     collector.store.set_meta("live_desired", json.dumps(command, sort_keys=True))
     return {"live": status}
@@ -94,6 +95,7 @@ def _export(collector, command, now):
 
 
 def _snapshot(collector, command, now):
+    """정책과 진단 정보는 요청 시점의 값이며, 이상 이벤트는 요청한 녹화 구간에서 조회한다."""
     store = collector.store
     return {
         "snapshot_time_us": now * 1000,

@@ -85,6 +85,8 @@ class ExportRecorder(RawRecorder):
 
 
 class RawExports(BackgroundWorker):
+    """요청 구간의 영상만 추출하거나 분석용 신호를 함께 담아 새 MCAP 파일을 만든다."""
+
     def __init__(self, raw_store, *, source_context=None, capture_end_us=None):
         self.raw = raw_store
         # 재생 중에는 녹화 시각이 차량 시계보다 앞설 수 있다.
@@ -110,6 +112,7 @@ class RawExports(BackgroundWorker):
                     continue
 
                 channel = row["channel"]
+                # 해당 구간의 MCAP에 같은 신호 채널이 있으면 DB에서 중복으로 가져오지 않는다.
                 if any(
                     lo <= stamp < hi and (SIGNAL_TOPIC in topics or "/signals/" + channel in topics)
                     for lo, hi, topics in embedded
@@ -135,6 +138,7 @@ class RawExports(BackgroundWorker):
         mode = command["mode"]
         camera = command["camera"] if mode == "video" else None
         with self.store.atomic():
+            # 같은 요청이 재전송돼도 최초 수락 시점의 원본 범위와 공간 예약을 그대로 사용한다.
             if self.exports.create(request, mode, camera, start, end):
                 self._reserve_inputs(request, start, end, camera, context or {})
 
@@ -272,6 +276,7 @@ class RawExports(BackgroundWorker):
 
     def step(self) -> bool:
         with self.worker_lock:
+            # 라이브 중에는 원본 보호를 유지한 채 디스크 부하가 큰 복사 작업을 미룬다.
             if self._live_active():
                 return False
 
@@ -309,6 +314,7 @@ class RawExports(BackgroundWorker):
         if camera is None:
             sources.append(self._context_messages(request, start, end))
 
+        # 원본과 추가 신호를 시간순으로 합치면서 기록해 영상 전체를 메모리에 올리지 않는다.
         for stamp, topic, payload, encoding, schema, metadata in heapq.merge(*sources, key=lambda m: m[0]):
             recorder.append(
                 stamp,

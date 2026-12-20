@@ -136,6 +136,8 @@ class ReportedSample:
 
 
 class Collector:
+    """센서 신호를 로컬에 보존하고 수집 정책에 따라 서버로 보낼 신호를 선택한다."""
+
     MAX_OBSERVATION_BATCH = 32
 
     def __init__(self, store, policy=None, clock=None, *, raw_store=None, clip_uploader=None, live_edge=None):
@@ -156,6 +158,7 @@ class Collector:
 
     @property
     def policy(self):
+        # 관제의 집중 수집과 차량의 이상 감지는 독립적으로 만료된다. 둘 중 더 늦은 시각까지 집중 수집한다.
         if self.anomaly_until_ms > self._policy.focus_until_ms:
             return replace(self._policy, focus_until_ms=self.anomaly_until_ms)
         return self._policy
@@ -173,6 +176,7 @@ class Collector:
 
         channel = row["channel"]
         policy = self.policy
+        # 배치 모드는 채널별로 쌓인 신호를 함께 보낸다. 샘플링 모드는 입력마다 전송 여부를 결정한다.
         if policy.delivery_mode == "batch":
             self.store.record_local(payload, now, delivery=(channel, "signal"), sensor_time_us=event_us)
             return None
@@ -207,6 +211,7 @@ class Collector:
         with self.store.atomic():
             self.store.record_local(payload, now, sensor_time_us=event_us)
             self.store.enqueue("event", "signal", payload, now, max(100, policy.focus_ms))
+            # 이상 신호가 연달아 들어와도 직전 이력은 집중 수집을 시작할 때 한 번만 예약한다.
             if self.anomaly_until_ms <= now:
                 self.store.defer_history(now - policy.history_ms, now)
 
@@ -281,6 +286,7 @@ class Collector:
         return result
 
     def command(self, command):
+        """같은 명령이 다시 오면 저장한 응답을 돌려준다. 명령 ID가 같아도 내용이 다르면 거절한다."""
         now = self.clock()
         try:
             command_id = identity(command["command_id"])
@@ -305,6 +311,7 @@ class Collector:
                 result.update(status="rejected", reason=str(exc))
                 updated = None
 
+            # 변경 사항과 응답을 함께 커밋해 재시작 후 같은 명령이 두 번 적용되는 것을 막는다.
             self.store.save_receipt(command_id, wire, result)
 
         if updated:

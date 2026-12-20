@@ -76,12 +76,14 @@ class _ReplayRecorder(recorder.RawRecorder):
         while not self.stop.is_set():
             try:
                 super().append(timestamp_us, topic, data, **kwargs)
+            # 메시지 하나가 파일 한도를 넘으면 저장 공간이 확보돼도 같은 입력을 기록할 수 없다.
             except recorder.RecordTooLarge:
                 raise
             except CapacityError:
                 self.runtime._state("CAPACITY_BLOCKED")
                 self.stop.wait(0.5)
                 continue
+            # 화면에서 선택한 시각을 원본에서 찾을 수 있도록 프레임을 디스크에 기록한 뒤 미리 보기에 넘긴다.
             if self.runtime.live:
                 self.runtime._preview(timestamp_us, topic, data, kwargs.get("message_encoding"))
             self.runtime._state("RECORDING")

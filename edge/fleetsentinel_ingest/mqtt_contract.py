@@ -76,6 +76,7 @@ class Batch:
             raise ValueError("invalid stream or record count")
         for record in records:
             record.validate()
+        # 저장 확인을 받으면 첫 순번부터 마지막 순번까지 지우므로 배치 중간에 빈 순번이 없어야 한다.
         if any(b.seq != a.seq + 1 for a, b in zip(records, records[1:])):
             raise ValueError("batch sequence must be contiguous")
 

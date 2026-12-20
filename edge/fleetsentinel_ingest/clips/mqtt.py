@@ -22,6 +22,7 @@ class MqttClipTransport(ObjectTransport):
         self._closed = False
 
     def control(self, method, path, body=None):
+        """업로드 스레드가 응답을 기다리는 동안 에이전트 루프는 MQTT 메시지를 계속 처리한다."""
         segments = path.strip("/").split("/") if path else []
         if method == "POST" and not segments:
             operation, job_id = "create", None
@@ -78,6 +79,7 @@ class MqttClipTransport(ObjectTransport):
         except (ValueError, TypeError):
             return False
         with self._condition:
+            # 이전 요청의 응답이 늦게 도착할 수 있어 요청 ID와 작업 종류를 함께 대조한다.
             if (
                 self._pending is None
                 or self._response is not None

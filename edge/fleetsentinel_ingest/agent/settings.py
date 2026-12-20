@@ -28,6 +28,8 @@ def check_keys(table, allowed):
 
 
 def load_settings(path: Path, *, validate_files=True, service=False):
+    """인증서와 데이터 파일의 상대 경로는 설정 파일이 있는 디렉터리를 기준으로 해석한다."""
+
     def resolve(value):
         if not isinstance(value, str) or not value.strip():
             raise ValueError("expected a nonempty path")
@@ -119,6 +121,7 @@ def _raw(opts, resolve, offline, validate_files):
 def _validate_raw_paths(raw):
     if raw.root.is_symlink() or (raw.root.exists() and not raw.root.is_dir()):
         raise ValueError("invalid raw storage directory")
+    # 보존 기한이 지난 녹화 파일을 정리할 때 재생 원본이 함께 지워지지 않도록 경로를 분리한다.
     for source in raw.sources:
         if (
             source.suffix.lower() != ".mcap"

@@ -24,6 +24,7 @@ def scan_camera_ranges(stream, limit):
 
 
 def add_camera_sample(ranges, timestamp):
+    # 구간의 끝은 포함하지 않는다. 마지막 프레임의 실제 시각은 종료 시각보다 1µs 앞선다.
     if ranges and timestamp - (ranges[-1][1] - 1) <= CAMERA_MAX_GAP_US:
         ranges[-1][1] = timestamp + 1
     else:
@@ -31,6 +32,7 @@ def add_camera_sample(ranges, timestamp):
 
 
 def video_ranges(snapshots, camera, start, end):
+    """같은 장면의 연속된 파일에서만 짧은 프레임 간격을 잇는다. 중간 파일이 유실된 구간은 비워 둔다."""
     result, previous = [], None
     for snapshot in snapshots:
         intervals = snapshot.get("camera_ranges", {}).get("/camera/" + camera, [])

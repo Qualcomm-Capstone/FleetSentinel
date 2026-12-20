@@ -22,6 +22,8 @@ class Upload:
 
 
 class UploadStore:
+    """파일별 업로드 작업과 전송을 마친 조각의 ETag를 저장해 재시작 후 이어 보낼 수 있게 한다."""
+
     def __init__(self, store: TelemetryStore):
         self.store = store
         with store.atomic():
@@ -35,6 +37,7 @@ class UploadStore:
             )
 
     def load_or_create(self, file, build_manifest) -> Upload:
+        """첫 요청 전에 파일 정보와 요청 ID를 저장한다. 응답을 잃어도 같은 내용으로 재요청할 수 있다."""
         with self.store.atomic():
             row = self.store.db.execute(
                 """
@@ -106,6 +109,7 @@ class UploadStore:
             return dict(self.store.db.execute("SELECT state, COUNT(*) FROM clip_uploads GROUP BY state"))
 
     def retry_failed(self) -> int:
+        """실패한 작업을 다시 시도할 때 기존 작업 ID와 전송을 마친 조각의 기록은 유지한다."""
         with self.store.atomic():
             return self.store.db.execute(
                 """

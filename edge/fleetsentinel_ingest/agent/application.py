@@ -32,6 +32,8 @@ class OfflineConnection:
 
 
 class EdgeAgent:
+    """차량 한 대의 저장소와 MQTT 연결을 열고 녹화·업로드·라이브 작업을 함께 관리한다."""
+
     def __init__(self, config: AgentConfig):
         self.config = config
         self.raw = self.uploader = self.exports = self.live = self.replay = None
@@ -44,6 +46,7 @@ class EdgeAgent:
     @contextmanager
     def open(cls, config: AgentConfig, *, source_context=None, capture_end_us=None, start=True):
         agent = cls(config)
+        # 초기화 도중 실패해도 백그라운드 작업을 먼저 멈추고 마지막에 DB를 닫는다.
         with ExitStack() as storage:
             try:
                 with agent._shutdown:
@@ -101,6 +104,7 @@ class EdgeAgent:
             self.replay = self._own(RawReplayRuntime(self.store, self.raw, cfg.raw.sources, live=self.live))
 
     def _own(self, worker):
+        # ExitStack은 등록의 역순으로 정리하므로 MQTT 연결보다 작업 스레드가 먼저 종료 요청을 받는다.
         self._shutdown.callback(worker.close)
         self._workers.append(worker)
         return worker
@@ -120,6 +124,7 @@ class EdgeAgent:
             incident_max_bytes="auto" if raw.incident_max_bytes is None else raw.incident_max_bytes,
         )
 
+        # 전체 업로드 모드에서 쌓인 파일을 새 요청으로 오인해 전송하지 않도록 한다.
         if self.raw.has_pending_continuous_uploads():
             raise ValueError("state contains legacy continuous raw uploads; use a new --state-dir")
 
@@ -181,6 +186,7 @@ class EdgeAgent:
         return self.runtime.drained() and not self.uploads_pending()
 
     def tick(self, wall_ms=None, monotonic_ms=None):
+        """정책의 만료 시각은 차량 시계로, 재전송 대기 시간은 단조 시계로 판단한다."""
         if not self._started:
             raise RuntimeError("edge agent has not started")
 

@@ -99,6 +99,7 @@ class JsonLines:
         end = self.buffer.find(b"\n")
         if end < 0 and not finishing:
             if len(self.buffer) > MAX_LINE:
+                # 너무 긴 줄은 다음 줄바꿈까지 버린다. 뒷부분만 유효한 JSON으로 읽히는 것을 막는다.
                 self.discarding = True
                 self.buffer.clear()
             return None
@@ -109,6 +110,7 @@ class JsonLines:
         return line
 
     def poll(self, samples, *, reading=True):
+        """입력 큐가 가득 차면 읽기를 멈추고 아직 처리하지 못한 줄은 버퍼에 남긴다."""
         if reading and not self.eof and not samples.full() and not self.has_complete_line:
             data = self._read()
             if data == b"":

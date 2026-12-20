@@ -16,6 +16,8 @@ LOG = logging.getLogger(__name__)
 
 
 class EdgePump:
+    """스트림마다 한 배치씩 보내고 서버가 저장을 확인할 때까지 같은 배치를 재전송한다."""
+
     def __init__(self, store, publish, retry_ms=5000):
         self.store, self.publish, self.retry_ms = store, publish, retry_ms
         self.next_send = {}
@@ -44,6 +46,8 @@ class EdgePump:
 
 
 class Connection:
+    """MQTT 콜백은 수신 메시지를 큐에 넣고, 에이전트 루프가 꺼내서 명령과 저장 확인을 처리한다."""
+
     def __init__(self, client_id, host, port, ca, cert, key, subscriptions):
         self.host, self.port = host, port
         self.messages = queue.Queue(maxsize=512)
@@ -74,6 +78,7 @@ class Connection:
         limit = (
             MAX_CONTROL_BYTES if message.topic.endswith(("/clip/request", "/clip/response")) else MAX_BYTES
         )
+        # 구독을 다시 시작할 때 브로커가 보관한 과거 명령이나 응답을 적용하지 않는다.
         if len(message.payload) > limit or message.retain:
             return
         try:

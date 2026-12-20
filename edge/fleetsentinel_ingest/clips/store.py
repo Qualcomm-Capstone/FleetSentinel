@@ -39,6 +39,8 @@ def file_sha256(path):
 
 
 class RawStore:
+    """녹화 파일의 위치와 상태를 관리하고 클립 요청이나 내보내기에 필요한 파일을 삭제 대상에서 제외한다."""
+
     def __init__(
         self,
         telemetry_store,
@@ -76,6 +78,7 @@ class RawStore:
             identity = self.telemetry.get_meta("raw_store_identity") or uuid.uuid4().hex
             self.telemetry.set_meta("raw_store_identity", identity)
 
+        # 보존 정책으로 파일을 삭제할 수 있으므로 이 DB가 관리하던 디렉터리인지 먼저 확인한다.
         if marker.exists():
             if marker.is_symlink() or marker.read_text() != identity:
                 raise ValueError("spool marker does not belong to this database")
@@ -122,6 +125,7 @@ class RawStore:
         return min(self.incident_max_bytes, self.max_bytes - self.incident_max_bytes)
 
     def _protected_bytes(self, extra_ids=frozenset()) -> tuple[int, Counter]:
+        """여러 요청이 같은 원본을 가리켜도 용량은 한 번만 센다. 녹화 중인 파일은 앞으로 커질 공간도 포함한다."""
         rows = self.db.execute(
             """
             SELECT id, state, size_bytes, metadata,
@@ -247,6 +251,7 @@ class RawStore:
         return result
 
     def _select(self, file_id):
+        """요청 이후에 녹화한 파일도 요청 구간과 겹치면 보호한다. 이상 감지 이후의 영상이 여기에 해당한다."""
         if self.incident_max_bytes is not None:
             rows = self.db.execute(
                 """SELECT r.id FROM raw_requests r JOIN raw_files f ON r.root=f.root
@@ -275,6 +280,7 @@ class RawStore:
         )
 
     def request_clip(self, request_id, start_us, end_us, *, now_us=None, kind="operator"):
+        """요청 구간과 겹치는 녹화 파일 전체를 선택한다. 구간을 잘라 새 파일을 만드는 작업은 RawExports가 맡는다."""
         if not isinstance(request_id, str) or not request_id or len(request_id) > 200:
             raise ValueError("invalid clip request id")
         if (
@@ -446,6 +452,7 @@ class RawStore:
             self._select(file_id)
 
     def pending_files(self):
+        """선택된 파일 중 녹화가 끝나고 수신증이 없는 파일을 찾는다. 내보낸 영상은 요청 전체가 준비돼야 전송한다."""
         with self.telemetry.lock:
             rows = self.db.execute(
                 """SELECT id,t_start_us,t_end_us,size_bytes,sha256,metadata
@@ -590,6 +597,7 @@ class RawStore:
             self.telemetry.set_meta("raw_capacity_blocked:" + str(self.root), "0")
 
     def recover(self):
+        """재시작 시 중단된 삭제와 녹화를 마무리하고 DB에만 남아 있는 파일을 유실로 표시한다."""
         from fleetsentinel_ingest.clips.coverage import scan_camera_ranges
         from fleetsentinel_ingest.clips.recorder import recover_file
 
