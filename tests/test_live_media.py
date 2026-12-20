@@ -295,3 +295,25 @@ def test_disconnect_during_encode_keeps_the_shared_job_for_the_other_viewer():
         await asyncio.wait_for(play(), 3)
 
     asyncio.run(run())
+
+
+def test_completed_encode_is_removed_before_the_next_receiver_runs():
+    async def run():
+        camera = "CAM_FRONT"
+        edge = LiveEdge(None, "http://localhost")
+        loop = asyncio.get_running_loop()
+        observed = loop.create_future()
+
+        async def encode(*args):
+            # Simulate a waiting receiver scheduled before any done callback.
+            def inspect():
+                observed.set_result(camera in edge.encoding)
+            loop.call_soon(inspect)
+
+        edge._encode_camera = encode
+        task = asyncio.create_task(edge._produce(camera, 10, b"frame"))
+        edge.encoding[camera] = task
+        await task
+        assert not await observed
+
+    asyncio.run(run())

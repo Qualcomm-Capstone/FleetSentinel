@@ -296,6 +296,14 @@ class LiveEdge:
                 layer.sequence += 1
         self._status(camera, state="STREAMING", capture_us=capture_us)
 
+    async def _produce(self, camera, capture_us, payload):
+        try:
+            await self._encode_camera(camera, capture_us, payload)
+        finally:
+            # A done callback runs one event-loop tick later. A late receiver
+            # awaiting an already finished job would spin until that callback.
+            self.encoding.pop(camera)
+
     async def _next_packet(self, track):
         from aiortc.mediastreams import MediaStreamError
 
@@ -326,9 +334,8 @@ class LiveEdge:
                 if not layer.due(capture_us):
                     await asyncio.sleep(.005)
                     continue
-                task = asyncio.create_task(self._encode_camera(camera, capture_us, payload))
+                task = asyncio.create_task(self._produce(camera, capture_us, payload))
                 self.encoding[camera] = task
-                task.add_done_callback(lambda _: self.encoding.pop(camera))
             # Losing one viewer must not cancel another viewer's encode.
             await asyncio.shield(task)
         raise MediaStreamError
