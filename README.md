@@ -97,6 +97,8 @@ make simulator-live
 
 `make simulator-live`는 Spring 시그널링과 임시 coturn을 함께 시작합니다. 기본적으로 직접 연결을 시도하며, `LIVE_UPLINK_BPS=2000000 make simulator-live`로 실행하면 같은 카메라를 두 번째 브라우저에서 열 때 MediaMTX 전환을 확인할 수 있습니다. Chrome과 Docker가 있으면 `make live-routing-test`로 데이터셋 없이 직접 연결, 강제 TURN, 중계 전환을 검증합니다.
 
+시청자 수가 그대로여도 같은 카메라의 두 연결 이상에서 혼잡이 지속되면 MediaMTX로 전환합니다. 차량은 RTCP 피드백으로 각 연결의 화질 저하를 판단합니다. `make live-congestion-test`로 [송신 대역폭 제한 실험](simulation/README.md#공유-업링크-제한-실험)을 실행할 수 있습니다.
+
 별도의 로컬 coturn을 지정하려면 새 임시 비밀값을 생성해 같은 셸에서 다음 명령을 실행합니다. 테스트 후 `docker compose --env-file /dev/null -p fleet-live -f infra/live-media-compose.yml --profile turn down`으로 종료합니다.
 
 ```sh
