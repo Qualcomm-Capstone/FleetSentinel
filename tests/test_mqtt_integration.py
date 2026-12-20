@@ -71,6 +71,8 @@ def broker(tmp_path):
         port = listener.getsockname()[1]
     start_broker(pki, container, port)
     try:
+        # EMQX can accept TLS connections before its authorization sources are ready.
+        until(lambda: "is running now!" in run("docker", "logs", container), timeout=45)
         yield port, pki, container
     finally:
         try:
