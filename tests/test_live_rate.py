@@ -39,6 +39,17 @@ def test_unique_nacks_reduce_rate_before_delayed_receiver_loss_report():
     assert rate.update(3, target, 2_000_000, report=1, loss=0) == target
 
 
+def test_cumulative_loss_between_samples_is_counted_once_and_ignores_counter_reset():
+    rate = UplinkRate(0)
+    def report(t, received, lost):
+        return rate.update(t, 1_000_000, 2_000_000, report=t, loss=0,
+                           packets_received=received, packets_lost=lost)
+    assert report(1, 100, 0) == 1_000_000
+    assert report(2, 180, 20) == 500_000
+    assert report(3, 280, 20) == 1_000_000
+    assert report(4, 10, 0) == 1_000_000
+
+
 def pressure(losses, *, missing=(), restored=False):
     history, rate = PeerPressure(), UplinkRate(0)
     target = 1_000_000
@@ -86,3 +97,14 @@ def test_probe_needs_new_feedback_and_expires():
         history.observe(t, rate, 1_000_000, proposal, 2_000_000)
         assert history.level(t) == (None if t < 4 else "severe")
     assert history.level(7) is None
+
+
+def test_probe_detects_queue_rebuilding_below_the_original_rtt_peak():
+    history = pressure([.2] * 3)
+    history.rtt = .46
+    history.begin_probe(3, "severe")
+    rate = UplinkRate(3)
+    for t, rtt in [(3.1, .01), (4, .26)]:
+        proposal = rate.update(t, 1_000_000, 2_000_000, report=t, loss=0, rtt=rtt)
+        history.observe(t, rate, 1_000_000, proposal, 2_000_000)
+    assert history.level(4) == "severe"

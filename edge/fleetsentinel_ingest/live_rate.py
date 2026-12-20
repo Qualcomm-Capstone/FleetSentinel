@@ -34,6 +34,9 @@ class PeerPressure:
         self.ratio = proposal / ceiling
         if self.probe:
             started, severity, baseline = self.probe
+            if rate.rtt is not None and (baseline is None or rate.rtt < baseline):
+                baseline = rate.rtt
+                self.probe = (started, severity, baseline)
             # Ignore queued feedback from before the probe and decaying RTT.
             if now - started > 3:
                 self.probe = None
@@ -81,13 +84,15 @@ class UplinkRate:
         self.last_feedback = now
         self.last_cut = now - 5
         self.last_report = None
+        self.packet_counts = None
         self.baseline_rtt = None
         self.clean = 0
         self.rtt = None
         self.reason = "awaiting_feedback"
         self.feedback_received = self.congested = self.severe = False
 
-    def update(self, now, bitrate, ceiling, *, report=None, loss=None, rtt=None, nack_loss=0):
+    def update(self, now, bitrate, ceiling, *, report=None, loss=None, rtt=None, nack_loss=0,
+               packets_lost=None, packets_received=None):
         target = max(100_000, min(ceiling, bitrate))
         fresh = report is not None and report != self.last_report
         valid_report = fresh and loss is not None and math.isfinite(loss) and 0 <= loss <= 1
@@ -96,6 +101,17 @@ class UplinkRate:
         if self.feedback_received:
             if valid_report:
                 self.last_report = report
+                # fractionLost describes only the last RTCP report. Several
+                # reports can arrive between our one-second samples.
+                if packets_lost is not None and packets_received is not None:
+                    total = packets_received + packets_lost
+                    if self.packet_counts:
+                        previous_total, previous_lost = self.packet_counts
+                        sent = total - previous_total
+                        missed = packets_lost - previous_lost
+                        if 0 < missed <= sent:
+                            loss = max(loss, missed / sent)
+                    self.packet_counts = total, packets_lost
             loss = max(loss if valid_report else 0, nack_loss)
             self.last_feedback = now
             if rtt is not None and math.isfinite(rtt) and rtt >= 0:

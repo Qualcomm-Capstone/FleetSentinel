@@ -317,7 +317,8 @@ class LiveEdge:
                         feedback = {}
                         for item in stats.values():
                             if item.type == "remote-inbound-rtp":
-                                feedback.update(report=item.timestamp, loss=item.fractionLost / 256, rtt=item.roundTripTime)
+                                feedback.update(report=item.timestamp, loss=item.fractionLost / 256, rtt=item.roundTripTime,
+                                                packets_lost=item.packetsLost, packets_received=item.packetsReceived)
                                 self._status(camera, rtcp_fraction_lost=item.fractionLost / 256,
                                              rtcp_rtt_ms=None if item.roundTripTime is None else item.roundTripTime * 1000)
                             elif item.type == "outbound-rtp":
