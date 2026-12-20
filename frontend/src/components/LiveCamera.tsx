@@ -63,6 +63,16 @@ export function LiveCamera({ vehicle }: { vehicle: string }) {
   useEffect(() => {
     if (!viewerId) return;
     const source = new EventSource(`/api/live/views/${viewerId}/signals/stream`);
+    source.addEventListener("route_changed", event => {
+      const route = JSON.parse(event.data);
+      const active = current.current;
+      if (!active || active.id !== viewerId || active.stream !== route.stream ||
+          active.route !== "peer" || receiver.current?.route !== "peer") return;
+      const next: LiveView = { ...active, route: "mediamtx", whep_url: route.whep_url, ice_servers: undefined };
+      current.current = next;
+      setView(next);
+      connect(next, true);
+    });
     source.addEventListener("snapshot", event => setSignals(JSON.parse(event.data)));
     source.addEventListener("samples", event => {
       const changes: LiveSignals = JSON.parse(event.data);
@@ -178,7 +188,9 @@ export function LiveCamera({ vehicle }: { vehicle: string }) {
       if (metrics.current.count === 0) {
         setFirstMs(measurement.requestElapsedMs);
         void liveRequest(`/${value.id}`, "PATCH", { frame_received: true, frame_stream: value.stream }).then((next) => {
-          if (current.current?.id === next.id && current.current?.stream === value.stream && (next.mutation_version ?? 0) >= mutationVersion.current) { current.current = next; setView(next); }
+          if (current.current?.id === next.id && current.current?.stream === value.stream &&
+              (current.current.route !== "mediamtx" || next.route !== "peer") &&
+              (next.mutation_version ?? 0) >= mutationVersion.current) { current.current = next; setView(next); }
         }).catch(() => {});
       }
       metrics.current.count++;
@@ -308,6 +320,7 @@ export function LiveCamera({ vehicle }: { vehicle: string }) {
           void stop(next.ended === "START_TIMEOUT" ? "30초 동안 연결되지 않아 요청이 취소됐습니다. 다시 요청해 주세요." : "시청 세션이 종료됐습니다.");
           return;
         }
+        if (current.current.route === "mediamtx" && next.route === "peer") return;
         current.current = next;
         setView(next);
         if (next.edge?.source_ended) {

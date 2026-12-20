@@ -9,36 +9,71 @@ import math
 
 
 class PeerPressure:
-    """Two consecutive five-second windows of *this peer's* RTCP feedback."""
+    """Verify persistent congestion using the existing video, without padding."""
 
     def __init__(self):
-        self.samples = deque(maxlen=18)
-        self.low_since = None
+        self.cuts = deque(maxlen=8)
+        self.last_feedback = None
+        self.before_cut = 0
+        self.reduced_rate = 0
+        self.ratio = 1
+        self.rtt = None
+        self.probe = None
+        self.confirmed = None
+        self.cooldown = 0
 
-    def observe(self, now, rate, proposal, ceiling):
-        # Encoder targets are shared. Only count a peer's own independent cuts.
-        if (proposal >= .7 * ceiling or rate.reason == "feedback_missing"
-                or (self.samples and now - self.samples[-1][0] > 3)):
-            self.low_since = None
-            self.samples.clear()
-        if not rate.feedback_received or proposal >= .7 * ceiling:
+    def observe(self, now, rate, previous, proposal, ceiling):
+        if (rate.reason == "feedback_missing" or
+                (self.last_feedback is not None and now - self.last_feedback > 3)):
+            self.cuts.clear()
+            self.probe = self.confirmed = None
+        if not rate.feedback_received:
             return
-        if self.low_since is None:
-            if not rate.congested:
-                return
-            self.low_since = now
-        self.samples.append((now, rate.congested))
+        self.last_feedback = now
+        self.rtt = rate.rtt
+        self.ratio = proposal / ceiling
+        if self.probe:
+            started, severity, baseline = self.probe
+            # Ignore queued feedback from before the probe and decaying RTT.
+            if now - started > 3:
+                self.probe = None
+            elif now - started >= .5 and rate.congested and (
+                    rate.reason == "packet_loss" or
+                    (rate.rtt is not None and baseline is not None and rate.rtt > baseline + .04)):
+                self.confirmed = (now, severity)
+                self.probe = None
+            return
+        if now < self.cooldown:
+            return
+        self.reduced_rate = proposal
+        if self.ratio >= .7:
+            self.cuts.clear()
+        elif rate.congested:
+            if not self.cuts or now - self.cuts[-1][0] > 5:
+                self.cuts.clear()
+                self.before_cut = previous
+            self.cuts.append((now, rate.severe))
 
-    def sustained(self, now):
-        if self.low_since is None or now - self.low_since < 10 or now - self.samples[-1][0] > 2:
-            return False
-        # AIMD may suppress further loss by sacrificing quality. Require multiple
-        # cuts and fresh feedback in both windows, not continued packet loss.
-        cuts = sum(bad for ts, bad in self.samples if now - ts <= 16)
-        return cuts >= 2 and all(
-            sum(start < ts <= start + 5 for ts, _ in self.samples) >= 3
-            for start in (now - 10, now - 5)
-        )
+    def ready(self, now):
+        if (len(self.cuts) < 2 or now - self.last_feedback > 2
+                or now - self.cuts[-1][0] > 5):
+            return None
+        if self.ratio < .4 and any(severe and now - ts >= 2 for ts, severe in self.cuts):
+            return "severe"
+        if now - self.cuts[0][0] >= 5:
+            return "normal"
+        return None
+
+    def begin_probe(self, now, severity):
+        self.probe = (now, severity, self.rtt)
+        self.cooldown = now + 8
+        self.cuts.clear()
+        return self.before_cut
+
+    def level(self, now):
+        if self.confirmed and now - self.confirmed[0] <= 5 and now - self.last_feedback <= 2:
+            return self.confirmed[1]
+        return None
 
 
 class UplinkRate:
@@ -48,15 +83,16 @@ class UplinkRate:
         self.last_report = None
         self.baseline_rtt = None
         self.clean = 0
+        self.rtt = None
         self.reason = "awaiting_feedback"
-        self.feedback_received = self.congested = False
+        self.feedback_received = self.congested = self.severe = False
 
     def update(self, now, bitrate, ceiling, *, report=None, loss=None, rtt=None, nack_loss=0):
         target = max(100_000, min(ceiling, bitrate))
         fresh = report is not None and report != self.last_report
         valid_report = fresh and loss is not None and math.isfinite(loss) and 0 <= loss <= 1
         self.feedback_received = valid_report or nack_loss >= .03
-        self.congested = False
+        self.congested = self.severe = False
         if self.feedback_received:
             if valid_report:
                 self.last_report = report
@@ -66,9 +102,11 @@ class UplinkRate:
                 self.baseline_rtt = rtt if self.baseline_rtt is None else min(self.baseline_rtt, rtt)
             else:
                 rtt = None
+            self.rtt = rtt
             delayed = rtt is not None and rtt > max(.2, self.baseline_rtt + .12)
             if loss >= .03 or delayed:
                 self.congested = True
+                self.severe = loss >= .15 or (delayed and rtt >= .5)
                 target = target * (5 if loss >= .15 else 7) // 10
                 self.reason = "packet_loss" if loss >= .03 else "queue_delay"
                 self.last_cut, self.clean = now, 0

@@ -108,13 +108,13 @@ class LiveSessions:
             raise SessionError("insufficient uplink for a new stream")
 
     def _load(self, vehicle):
-        groups = self.db.execute("""SELECT c.camera,c.relay,COUNT(*) AS viewers,COUNT(v.peer) AS peers
+        groups = self.db.execute("""SELECT c.camera,c.relay,c.generation,COUNT(*) AS viewers,COUNT(v.peer) AS peers
             FROM live_channels c JOIN live_viewers v USING(vehicle,camera)
             WHERE c.vehicle=? AND v.ended IS NULL GROUP BY c.camera""", (vehicle,)).fetchall()
         outputs = sum(1 + g["peers"] if g["relay"] else g["viewers"] for g in groups)
         return groups, outputs
 
-    def relieve_congestion(self, vehicle, tags):
+    def relieve_congestion(self, vehicle, tags, *, stream=None):
         if not self.direct or not isinstance(tags, list):
             return False
         affected = {tag for tag in tags if isinstance(tag, str)}
@@ -126,6 +126,8 @@ class LiveSessions:
         if (outputs + 1) * 100_000 > self.uplink_bps:
             return False
         for group in sorted(groups, key=lambda g: -g["peers"]):
+            if stream is not None and stream != f"live/{vehicle}/{group['camera']}/{group['generation']}":
+                continue
             if group["relay"] or group["peers"] < 2:
                 continue
             peers = self.db.execute("""SELECT peer FROM live_viewers WHERE vehicle=? AND camera=?

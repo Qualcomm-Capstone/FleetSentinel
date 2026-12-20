@@ -17,6 +17,7 @@ import threading
 import time
 from urllib.parse import urljoin, urlsplit
 
+from .mqtt_contract import canonical
 from .live_rate import PeerPressure, UplinkRate
 from .live_sessions import peer_tag
 from .live_signaling import fetch_offer, signaling_origin
@@ -96,7 +97,7 @@ class LatestFrames:
 
 
 class LiveEdge:
-    def __init__(self, store, media_url, *, transport=None, ice_servers=(), signaling_url=None, source_clock="wall", encoder_backend="software"):
+    def __init__(self, store, media_url, *, transport=None, publish=None, ice_servers=(), signaling_url=None, source_clock="wall", encoder_backend="software"):
         parsed = urlsplit(media_url)
         if parsed.scheme not in ("https", "http") or not parsed.hostname or parsed.username:
             raise ValueError("invalid configured media endpoint")
@@ -114,6 +115,8 @@ class LiveEdge:
         self.health_lock = threading.Lock()
         self.health = {}
         self.pressure = {}
+        self.publish = publish
+        self.alerted = {}
         self.signaling_url = signaling_origin(signaling_url) if signaling_url else None
         self.uplink_bps, self.stream_bps = 6_000_000, 2_000_000
         # Key by (camera, exchange). A None exchange denotes the shared WHIP publisher.
@@ -155,8 +158,48 @@ class LiveEdge:
             now = time.monotonic()
             return dict(source_ended=self.mailbox.ended, source_clock=self.source_clock,
                         congested_peers=[peer_tag(peer) for peer, history in self.pressure.items()
-                                         if history.sustained(now)],
+                                         if history.level(now)],
                         cameras={k: dict(v) for k, v in self.health.items()})
+
+    def _notify_congestion(self, desired, channels):
+        now = time.monotonic()
+        active = {}
+        for channel in channels:
+            if channel.get("media", True) or len(channel.get("peers", [])) < 2:
+                continue
+            histories = {p: self.pressure[p] for p in channel["peers"] if p in self.pressure}
+            ready = {p: level for p, h in histories.items() if (level := h.ready(now))}
+            if len(ready) >= 2:
+                # Restore only peers of this camera, once, at most to their
+                # pre-cut rates. Normal AIMD and the shared uplink cap stay active.
+                for peer, severity in ready.items():
+                    key = (channel["camera"], peer)
+                    self.rate_proposals[key] = min(self.publishers[key].max_bitrate,
+                                                   histories[peer].begin_probe(now, severity))
+                self._share_rates()
+            affected = {p: level for p, h in histories.items() if (level := h.level(now))}
+            if len(affected) < 2:
+                continue
+            stream = channel["stream"]
+            active[stream] = sorted(peer_tag(p) for p in affected)
+            if self.alerted.get(stream) == active[stream]:
+                continue
+            # End the probe before WHIP joins the two existing publishers.
+            for peer in affected:
+                key = (channel["camera"], peer)
+                self.rate_proposals[key] = min(self.rate_proposals[key], histories[peer].reduced_rate)
+            self._share_rates()
+            if not self.publish:
+                continue
+            severity = "severe" if list(affected.values()).count("severe") >= 2 else "normal"
+            payload = canonical(dict(command_id=desired["command_id"], stream=stream,
+                                     severity=severity, congested_peers=active[stream]))
+            try:
+                self.publish(f"fleet/v1/{self.store.vehicle_id}/live/congestion", payload)
+            except ConnectionError:
+                # The next live_sync receipt also carries current congestion.
+                LOG.warning("Live congestion notification unavailable")
+        self.alerted = active
 
     def _status(self, camera, **fields):
         with self.health_lock:
@@ -283,10 +326,11 @@ class LiveEdge:
                                                             / max(1, item.packetsSent - previous_packets))
                                 previous_packets, previous_nacks = item.packetsSent, encoder.recovery.nacked
                         now = time.monotonic()
-                        self.rate_proposals[key] = rate.update(now, self.rate_proposals[key], encoder.max_bitrate, **feedback)
+                        previous = self.rate_proposals[key]
+                        self.rate_proposals[key] = rate.update(now, previous, encoder.max_bitrate, **feedback)
                         if peer:
                             with self.health_lock:
-                                self.pressure[peer].observe(now, rate, self.rate_proposals[key], encoder.max_bitrate)
+                                self.pressure[peer].observe(now, rate, previous, self.rate_proposals[key], encoder.max_bitrate)
                         self._share_rates()
                         self._status(camera, encoder_bitrate_bps=encoder.target_bitrate, rate_reason=rate.reason,
                                      encode_calls=encoder.encode_calls, encode_seconds=encoder.encode_seconds,
@@ -320,6 +364,7 @@ class LiveEdge:
                     active = []
                 self.uplink_bps = desired.get("uplink_bps", 6_000_000)
                 self.stream_bps = desired.get("stream_bps", 2_000_000)
+                self._notify_congestion(desired, active)
                 wanted = {}
                 for channel in active:
                     camera = channel["camera"]

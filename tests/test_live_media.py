@@ -110,3 +110,47 @@ def test_relay_reclaims_retired_peer_rate_without_exceeding_budget():
     live._retire_publisher(peer)
     assert live.rate_proposals == {relay: 360_000}
     assert live.publishers[relay].target_bitrate == 360_000
+
+
+def test_shared_probe_and_alert_require_two_peers_of_one_camera(monkeypatch):
+    from types import SimpleNamespace
+    from fleetsentinel_ingest.live_media import LiveEdge
+    from fleetsentinel_ingest.live_rate import PeerPressure, UplinkRate
+    from fleetsentinel_ingest.live_sessions import peer_tag
+
+    sent = []
+    edge = LiveEdge(SimpleNamespace(vehicle_id="vehicle-1"), "http://localhost",
+                    publish=lambda topic, payload: sent.append((topic, json.loads(payload))))
+    now = [3]
+    monkeypatch.setattr("fleetsentinel_ingest.live_media.time.monotonic", lambda: now[0])
+    channel = dict(camera="CAM_FRONT", stream="front", peers=["one", "two"], media=False)
+    desired = dict(command_id="cmd")
+    for peer in channel["peers"]:
+        history = edge.pressure[peer] = PeerPressure()
+        rate = UplinkRate(0)
+        target = 1_000_000
+        for t in (1, 2, 3):
+            previous = target
+            target = rate.update(t, previous, 2_000_000, report=t, loss=.2)
+            history.observe(t, rate, previous, target, 2_000_000)
+        key = ("CAM_FRONT", peer)
+        edge.publishers[key] = SimpleNamespace(max_bitrate=2_000_000)
+        edge.rate_proposals[key] = target
+
+    edge._notify_congestion(desired, [channel | {"peers": [p]} for p in channel["peers"]])
+    assert set(edge.rate_proposals.values()) == {125_000}
+    edge._notify_congestion(desired, [channel])
+    assert set(edge.rate_proposals.values()) == {1_000_000}
+    now[0] = 4
+    for peer in channel["peers"]:
+        assert not sent
+        rate = UplinkRate(3)
+        target = rate.update(4, 1_000_000, 2_000_000, report=4, loss=.2)
+        edge.pressure[peer].observe(4, rate, 1_000_000, target, 2_000_000)
+        edge._notify_congestion(desired, [channel])
+    edge._notify_congestion(desired, [channel])
+    tags = sorted(map(peer_tag, channel["peers"]))
+    assert sent == [("fleet/v1/vehicle-1/live/congestion",
+                     dict(command_id="cmd", stream="front", severity="severe", congested_peers=tags))]
+    assert set(edge.rate_proposals.values()) == {125_000}
+    assert sorted(edge.status()["congested_peers"]) == tags

@@ -16,7 +16,9 @@ from .live_signals import LiveSignals
 from .live_sessions import CAMERAS, LiveSessions, SessionError
 from .mqtt_contract import Batch, canonical
 
-LIVE_TOPICS = ("fleet/v1/+/reported", "fleet/v1/+/up/status", "fleet/v1/+/up/event")
+LIVE_TOPICS = ("fleet/v1/+/reported", "fleet/v1/+/up/status", "fleet/v1/+/up/event",
+               "fleet/v1/+/live/congestion")
+ROUTE_CHECK = object()
 
 
 class LiveControl:
@@ -45,6 +47,10 @@ class LiveControl:
         self.latest_sync[vehicle] = (command["command_id"], self.sessions.clock())
         self.sent_active[vehicle] = bool(command["channels"])
         self.dispatch()
+        if any(c.get("media") and c.get("peers") for c in command["channels"]):
+            for queue in self.signal_listeners.get(vehicle, ()):
+                if not queue.full():
+                    queue.put_nowait(ROUTE_CHECK)
 
     def dispatch(self):
         for command in self.commands.pending(self.sessions.clock()):
@@ -54,6 +60,25 @@ class LiveControl:
                 break
 
     def receive(self, topic, payload):
+        if topic.endswith("/live/congestion"):
+            parts = topic.split("/")
+            if len(parts) != 5 or parts[:2] != ["fleet", "v1"]:
+                return
+            vehicle = parts[2]
+            latest, sent = self.latest_sync.get(vehicle, (None, 0))
+            # The current command bounds freshness without relying on vehicle clock sync.
+            if not latest or not 0 <= self.sessions.clock() - sent <= 5000:
+                return
+            try:
+                alert = json.loads(payload)
+            except ValueError:
+                return
+            if (isinstance(alert, dict) and alert.get("command_id") == latest
+                    and isinstance(alert.get("stream"), str)
+                    and self.sessions.relieve_congestion(vehicle, alert.get("congested_peers"),
+                                                        stream=alert["stream"])):
+                self.sync(vehicle)
+            return
         if topic.endswith(("/up/status", "/up/event")):
             try:
                 batch = Batch.parse(payload, topic)
@@ -145,13 +170,19 @@ class LiveControl:
         listeners = self.signal_listeners.setdefault(vehicle, set())
         listeners.add(queue)
         update = None
+        notified = None
         try:
-            while not self.sessions.get(sid)["ended"]:
+            while not (viewer := self.sessions.get(sid))["ended"]:
+                if viewer["route"] == "mediamtx" and notified != viewer["stream"]:
+                    notified = viewer["stream"]
+                    route = dict(stream=notified, whep_url=self.media_url + "/" + notified + "/whep")
+                    await response.write(b"event: route_changed\ndata: " + canonical(route) + b"\n\n")
                 if update is None:
                     event, update = "snapshot", self.signals.snapshot(vehicle)
                 else:
                     event = "samples"
-                await response.write(b"event: " + event.encode() + b"\ndata: " + canonical(update) + b"\n\n")
+                if update is not ROUTE_CHECK:
+                    await response.write(b"event: " + event.encode() + b"\ndata: " + canonical(update) + b"\n\n")
                 try:
                     update = await asyncio.wait_for(queue.get(), timeout=5)
                 except asyncio.TimeoutError:

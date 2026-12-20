@@ -216,3 +216,34 @@ def test_only_fresh_live_sync_can_trigger_media_handover(control):
     assert len(command["channels"][0]["peers"]) == 2
     reply(current)
     assert service.connection.sent[-1][1] == command
+
+
+def test_immediate_congestion_notification_is_stream_scoped_fresh_and_idempotent(control):
+    from fleetsentinel_ingest.live_sessions import peer_tag
+
+    service, now = control
+    service.sessions.direct = True
+    peers = []
+    for _ in range(2):
+        view = service.sessions.start("v1")
+        peers.append(peer_tag(service.sessions.negotiate(view["id"], view["stream"])))
+    service.sync("v1")
+    command_id = service.latest_sync["v1"][0]
+    topic = "fleet/v1/v1/live/congestion"
+    event = dict(command_id=command_id, stream=view["stream"], congested_peers=peers, severity="severe")
+    service.receive(topic, b"invalid")
+    service.receive("other/v1/v1/live/congestion", json.dumps(event))
+    service.receive("fleet/v1/v2/live/congestion", json.dumps(event))
+    service.receive(topic, json.dumps(event | {"stream": "stale"}))
+    service.receive(topic, json.dumps(event | {"congested_peers": peers[:1]}))
+    now[0] += 5001
+    service.receive(topic, json.dumps(event))
+    service.sync("v1")
+    service.receive(topic, json.dumps(event))
+    assert service.sessions.get(view["id"])["route"] == "peer"
+    event["command_id"] = service.latest_sync["v1"][0]
+    service.receive(topic, json.dumps(event))
+    assert service.sessions.get(view["id"])["route"] == "mediamtx"
+    version = service.latest_sync["v1"]
+    service.receive(topic, json.dumps(event))
+    assert service.latest_sync["v1"] == version

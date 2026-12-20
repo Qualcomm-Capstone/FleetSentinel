@@ -65,7 +65,7 @@ def run_controller(args):
                         collector.raw_exports = exports
                         exports.start()
                         stack.callback(exports.close)
-                    live = LiveEdge(store, args.media_url, signaling_url=getattr(args, "signaling_url", None),
+                    live = LiveEdge(store, args.media_url, publish=connection.publish, signaling_url=getattr(args, "signaling_url", None),
                                     transport=transport, source_clock="simulation", encoder_backend="videotoolbox")
                     collector.live_edge = live
                     live.start()
