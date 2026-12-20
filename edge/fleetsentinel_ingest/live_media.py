@@ -122,25 +122,71 @@ class LiveEdge:
         # Key by (camera, exchange). A None exchange denotes the shared WHIP publisher.
         self.publishers = {}
         self.rate_proposals = {}
+        self.layers = {}
+        self.encoding = {}
 
     def _share_rates(self):
+        from .live_codec import PreviewLayer
+
         if not self.publishers:
+            self.layers.clear()
             return
-        common = min(self.stream_bps, self.uplink_bps // len(self.publishers), *self.rate_proposals.values())
-        for encoder in self.publishers.values():
-            encoder.max_bitrate = min(self.stream_bps, self.uplink_bps // len(self.publishers))
-            encoder.target_bitrate = common
+        ceiling = min(self.stream_bps, self.uplink_bps // len(self.publishers))
+        now = time.monotonic()
+        rates = {}
+        peaks = {}
+        for key, track in self.publishers.items():
+            track.max_bitrate = ceiling
+            rate = min(ceiling, self.rate_proposals[key])
+            history = self.pressure.get(key[1])
+            # REMB may follow a quiet source, especially at startup. Only
+            # constrain the rendition when this receiver also reported congestion.
+            if (track.remb and now - track.remb[0] < 2 and track.last_congestion is not None
+                    and now - track.last_congestion < 5 and not (history and history.probe)):
+                rate = min(rate, track.remb[1])
+            rates[key] = max(100_000, rate)
+            if key[1]:
+                peaks[key[0]] = max(peaks.get(key[0], 0), rates[key])
+
+        # WHIP publishers share the same vehicle-to-relay bottleneck. A
+        # browser-specific rate cut must never lower another camera's rate.
+        relay_rate = min((r for (_, peer), r in rates.items() if not peer), default=ceiling)
+        groups = {}
+        for key, track in self.publishers.items():
+            camera, peer = key
+            if not peer:
+                rates[key] = relay_rate
+            # Keep a congested peer off a much faster peer's rendition even
+            # when both could sustain 800 kbps. Require headroom to rejoin.
+            was_low = track.layer and track.layer.low
+            threshold = max(800_000, min(ceiling, 950_000)) if was_low else 800_000
+            if peer and track.last_congestion is not None:
+                threshold = max(threshold, peaks[camera] * (.85 if was_low else .75))
+            low = rates[key] < threshold
+            groups.setdefault((camera, low), []).append(key)
+
+        active = {}
+        for group, keys in groups.items():
+            layer = self.layers.get(group) or PreviewLayer(self.encoder_backend, group[1])
+            active[group] = layer
+            target = min(rates[k] for k in keys)
+            if layer.low:
+                target = min(500_000, target)
+            layer.target_bitrate = target
+            for key in keys:
+                self.publishers[key].select(layer)
+        self.layers = active
 
     def _retire_publisher(self, key):
         camera, peer = key
-        encoder = self.publishers.pop(key)
+        track = self.publishers.pop(key)
         self.rate_proposals.pop(key)
         relay = (camera, None)
         if peer and relay in self.publishers:
             # WHIP starts at the reduced overlap rate. Reuse the departing
             # peer's share without exceeding the previous aggregate target.
             current = self.publishers[relay].target_bitrate
-            recovered = current + min(current, encoder.target_bitrate)
+            recovered = current + min(current, track.target_bitrate)
             self.rate_proposals[relay] = min(self.stream_bps, self.uplink_bps // len(self.publishers),
                                              max(self.rate_proposals[relay], recovered))
         self._share_rates()
@@ -212,54 +258,85 @@ class LiveEdge:
             return self.mailbox.is_stale(camera, capture_us)
         return time.time_ns() // 1000 - capture_us > 1_000_000
 
-    async def _publish(self, camera, stream, publish_token, peer=None):
-        import aiohttp
+    @staticmethod
+    def _encode_preview(capture_us, payload, jobs):
         import av
         from PIL import Image
-        from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSessionDescription, RTCRtpSender, VideoStreamTrack
+        from .raw_camera import RawCameraFrame
 
-        owner = self
-        from .live_codec import install_encoder
-        encoder = None
+        raw = isinstance(payload, RawCameraFrame)
+        wall_us = payload.captured_wall_us if raw else None
+        packets = []
+        # One source decode for all active renditions, off the ICE event loop.
+        with payload.image() if raw else Image.open(io.BytesIO(payload)) as image:
+            for layer, target, force in jobs:
+                preview = stamp_preview(image, capture_us, low_bandwidth=layer.low,
+                                        captured_wall_us=wall_us)
+                frame = av.VideoFrame.from_image(preview)
+                frame.pts = (wall_us if raw else capture_us) * 90 // 1000
+                frame.time_base = Fraction(1, 90_000)
+                layer.encoder.target_bitrate = target
+                packets.append(layer.encoder.encode_packet(frame, force))
+        return packets
 
-        class CameraTrack(VideoStreamTrack):
-            def __init__(self):
-                super().__init__()
-                self.last = -1
+    async def _encode_camera(self, camera, capture_us, payload):
+        jobs = []
+        for key, layer in self.layers.items():
+            if key[0] != camera or not layer.due(capture_us):
+                continue
+            jobs.append((layer, layer.target_bitrate, layer.keyframe))
+            layer.keyframe = False
+        if not jobs:
+            return
+        packets = await asyncio.to_thread(self._encode_preview, capture_us, payload, jobs)
+        for (layer, _, _), packet in zip(jobs, packets):
+            layer.capture_us = capture_us
+            if packet.size:
+                layer.packet = packet
+                layer.sequence += 1
+        self._status(camera, state="STREAMING", capture_us=capture_us)
 
-            async def recv(self):
-                while not owner.stop_event.is_set():
-                    sample = owner.mailbox.latest(camera, self.last)
-                    if sample:
-                        capture_us, payload = sample
-                        if encoder is not None and encoder.target_bitrate < 400_000 and capture_us - self.last < 166_666:
-                            await asyncio.sleep(.005)
-                            continue
-                        self.last = capture_us
-                        # An overloaded acquisition path must not drain stale preview
-                        # frames as if they were current; durable recording is separate.
-                        if owner.frame_is_stale(camera, capture_us):
-                            owner._status(camera, state="STALE_SOURCE")
-                            continue
-                        def decode():
-                            from .raw_camera import RawCameraFrame
-                            raw = isinstance(payload, RawCameraFrame)
-                            with payload.image() if raw else Image.open(io.BytesIO(payload)) as image:
-                                preview = stamp_preview(image, capture_us,
-                                    low_bandwidth=encoder is not None and encoder.target_bitrate < 800_000,
-                                    captured_wall_us=payload.captured_wall_us if raw else None)
-                                frame = av.VideoFrame.from_image(preview)
-                            # Live RTP follows vehicle wall time even when simulation runs
-                            # slower than 1x. The embedded simulation time is only a save anchor.
-                            frame.pts = (payload.captured_wall_us if raw else capture_us) * 90 // 1000
-                            frame.time_base = Fraction(1, 90_000)
-                            return frame
-                        frame = await asyncio.to_thread(decode)
-                        owner._status(camera, state="STREAMING", capture_us=capture_us)
-                        return frame
+    async def _next_packet(self, track):
+        from aiortc.mediastreams import MediaStreamError
+
+        camera = track.camera
+        while not self.stop_event.is_set() and track.readyState == "live":
+            layer = track.layer
+            if layer.sequence > track.sequence and layer.capture_us > track.last:
+                # A late consumer skips old pictures and resumes on an IDR.
+                if layer.packet.is_keyframe or (layer.sequence == track.sequence + 1 and not track.needs_key):
+                    track.sequence = layer.sequence
+                    track.last = layer.capture_us
+                    track.needs_key = False
+                    return layer.packet
+                layer.keyframe = True
+                track.needs_key = True
+
+            task = self.encoding.get(camera)
+            if task is None:
+                sample = self.mailbox.latest(camera, max(layer.capture_us, track.last))
+                if not sample:
                     await asyncio.sleep(.005)
-                from aiortc.mediastreams import MediaStreamError
-                raise MediaStreamError
+                    continue
+                capture_us, payload = sample
+                if self.frame_is_stale(camera, capture_us):
+                    self._status(camera, state="STALE_SOURCE")
+                    track.last = capture_us
+                    continue
+                if not layer.due(capture_us):
+                    await asyncio.sleep(.005)
+                    continue
+                task = asyncio.create_task(self._encode_camera(camera, capture_us, payload))
+                self.encoding[camera] = task
+                task.add_done_callback(lambda _: self.encoding.pop(camera))
+            # Losing one viewer must not cancel another viewer's encode.
+            await asyncio.shield(task)
+        raise MediaStreamError
+
+    async def _publish(self, camera, stream, publish_token, peer=None):
+        import aiohttp
+        from aiortc import RTCConfiguration, RTCIceServer, RTCPeerConnection, RTCSessionDescription, RTCRtpSender
+        from .live_codec import PreviewTrack, install_packetizer
 
         key = (camera, peer)
         servers = self.ice_servers
@@ -270,12 +347,17 @@ class LiveEdge:
                 offer = await fetch_offer(http, self.signaling_url, peer)
             servers = offer["ice_servers"]
         pc = RTCPeerConnection(RTCConfiguration(iceServers=[RTCIceServer(**s) for s in servers]))
-        track = CameraTrack()
-        sender = pc.addTrack(track)
         ceiling = min(self.stream_bps, self.uplink_bps // (len(self.publishers) + 1))
-        encoder = install_encoder(sender, ceiling, backend=self.encoder_backend)
-        initial_rate = min((e.target_bitrate for e in self.publishers.values()), default=encoder.target_bitrate)
-        self.publishers[key] = encoder
+        track = PreviewTrack(self, camera, ceiling)
+        sender = pc.addTrack(track)
+        install_packetizer(sender, track)
+        initial_rate = track.target_bitrate
+        if peer and (camera, False) in self.layers:
+            initial_rate = min(ceiling, self.layers[camera, False].target_bitrate)
+        elif not peer:
+            initial_rate = min((t.target_bitrate for (c, _), t in self.publishers.items()
+                                if c == camera), default=initial_rate)
+        self.publishers[key] = track
         self.rate_proposals[key] = initial_rate
         self._share_rates()
         codecs = [c for c in RTCRtpSender.getCapabilities("video").codecs if c.mimeType == "video/H264"]
@@ -323,21 +405,24 @@ class LiveEdge:
                                              rtcp_rtt_ms=None if item.roundTripTime is None else item.roundTripTime * 1000)
                             elif item.type == "outbound-rtp":
                                 self._status(camera, outbound_bytes=item.bytesSent)
-                                feedback["nack_loss"] = min(1, (encoder.recovery.nacked - previous_nacks)
+                                feedback["nack_loss"] = min(1, (track.recovery.nacked - previous_nacks)
                                                             / max(1, item.packetsSent - previous_packets))
-                                previous_packets, previous_nacks = item.packetsSent, encoder.recovery.nacked
+                                previous_packets, previous_nacks = item.packetsSent, track.recovery.nacked
                         now = time.monotonic()
                         previous = self.rate_proposals[key]
-                        self.rate_proposals[key] = rate.update(now, previous, encoder.max_bitrate, **feedback)
+                        self.rate_proposals[key] = rate.update(now, previous, track.max_bitrate, **feedback)
+                        if rate.congested:
+                            track.last_congestion = now
                         if peer:
                             with self.health_lock:
-                                self.pressure[peer].observe(now, rate, previous, self.rate_proposals[key], encoder.max_bitrate)
+                                self.pressure[peer].observe(now, rate, previous, self.rate_proposals[key], track.max_bitrate)
                         self._share_rates()
-                        self._status(camera, encoder_bitrate_bps=encoder.target_bitrate, rate_reason=rate.reason,
-                                     encode_calls=encoder.encode_calls, encode_seconds=encoder.encode_seconds,
-                                     retransmitted_packets=encoder.recovery.sent,
-                                     skipped_retransmissions=encoder.recovery.skipped,
-                                     nacked_packets=encoder.recovery.nacked)
+                        self._status(camera, encoder_bitrate_bps=track.target_bitrate, rate_reason=rate.reason,
+                                     encode_calls=track.layer.encoder.encode_calls,
+                                     encode_seconds=track.layer.encoder.encode_seconds,
+                                     retransmitted_packets=track.recovery.sent,
+                                     skipped_retransmissions=track.recovery.skipped,
+                                     nacked_packets=track.recovery.nacked)
                         next_stats = time.monotonic() + 1
                     await asyncio.sleep(.1)
         finally:
@@ -401,6 +486,7 @@ class LiveEdge:
             for _, task in tasks.values():
                 task.cancel()
             await asyncio.gather(*(t for _, t in tasks.values()), return_exceptions=True)
+            await asyncio.gather(*self.encoding.values(), return_exceptions=True)
             if self.transport is not None:
                 self.transport.set_live_priority(False)
 

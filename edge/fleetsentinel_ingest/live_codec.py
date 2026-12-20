@@ -1,8 +1,8 @@
-"""Pinned aiortc encoder adapter: bounded GOP and per-camera bitrate ceilings.
+"""Pinned aiortc adapter for shared H.264 access units and per-peer recovery.
 
 aiortc 1.14 has no public per-sender encoder factory. Keep its private assignment
 in this single version-checked adapter and test the encoded bitstream on upgrades.
-RTCP PLI/REMB still reach this encoder through the normal RTCRtpSender path.
+Keep PLI/REMB on the individual sender even when it consumes pre-encoded packets.
 """
 import av
 from fractions import Fraction
@@ -69,13 +69,21 @@ class LiveH264Encoder(H264Encoder):
         self._bitrate = max(100_000, min(self.max_bitrate, int(value)))
 
     def encode(self, frame, force_keyframe=False):
+        return self.pack(self.encode_packet(frame, force_keyframe))
+
+    def encode_packet(self, frame, force_keyframe=False):
+        """Build one Annex B access unit. Each sender packetizes it separately."""
         seconds = float(frame.pts * frame.time_base)
         force_keyframe = force_keyframe or self.last_key_pts is None or seconds - self.last_key_pts >= .5
         if force_keyframe:
             self.last_key_pts = seconds
         started = time.perf_counter()
         try:
-            return super().encode(frame, force_keyframe)
+            units = list(self._encode_frame(frame, force_keyframe))
+            packet = av.Packet(b"".join(b"\x00\x00\x00\x01" + unit for unit in units))
+            packet.pts, packet.time_base = frame.pts, frame.time_base
+            packet.is_keyframe = any(unit and unit[0] & 31 == 5 for unit in units)
+            return packet
         finally:
             self.encode_calls += 1
             self.encode_seconds += time.perf_counter() - started
@@ -115,23 +123,85 @@ class VideoToolboxH264Encoder(LiveH264Encoder):
         yield from self._split_bitstream(b"".join(bytes(p) for p in packets))
 
 
-def install_encoder(sender, max_bitrate, *, backend="software"):
+class PreviewLayer:
+    """One codec and one most recent picture per camera and active quality."""
+    def __init__(self, backend, low):
+        if backend not in ("software", "videotoolbox"):
+            raise ValueError("unknown vehicle encoder backend")
+        self.encoder = (VideoToolboxH264Encoder if backend == "videotoolbox" else LiveH264Encoder)()
+        self.low = low
+        self.target_bitrate = None
+        self.capture_us = -1
+        self.packet = None
+        self.sequence = 0
+        self.keyframe = True
+
+    def due(self, capture_us):
+        if self.capture_us < 0:
+            return True
+        interval = 166_666 if self.target_bitrate < 400_000 else 1
+        return capture_us - self.capture_us >= interval
+
+
+class PreviewTrack(aiortc.VideoStreamTrack):
+    def __init__(self, edge, camera, ceiling):
+        super().__init__()
+        self.edge, self.camera = edge, camera
+        self.max_bitrate = ceiling
+        self.target_bitrate = min(ceiling, 1_000_000)
+        self.layer = None
+        self.needs_key = True
+        self.last = -1
+        self.sequence = 0
+        self.recovery = LiveRecoveryBudget()
+        self.remb = None
+        self.last_congestion = None
+
+    def select(self, layer):
+        self.target_bitrate = layer.target_bitrate
+        if self.layer is not layer:
+            self.layer = layer
+            self.needs_key = True
+            self.sequence = layer.sequence
+            layer.keyframe = True
+
+    async def recv(self):
+        return await self.edge._next_packet(self)
+
+
+class PeerPacketizer(H264Encoder):
+    """aiortc invokes pack() for av.Packet, bypassing its raw-frame PLI path."""
+    def __init__(self, track):
+        super().__init__()
+        self.track = track
+
+    @property
+    def target_bitrate(self):
+        return self.track.target_bitrate
+
+    @target_bitrate.setter
+    def target_bitrate(self, value):
+        self.track.remb = (time.monotonic(), int(value))
+
+
+def install_packetizer(sender, track):
     if aiortc.__version__ != "1.14.0" or not hasattr(sender, "_RTCRtpSender__encoder"):
         raise RuntimeError("live codec adapter requires validated aiortc 1.14.0")
-    if backend not in ("software", "videotoolbox"):
-        raise ValueError("unknown vehicle encoder backend")
-    encoder = (VideoToolboxH264Encoder if backend == "videotoolbox" else LiveH264Encoder)(max_bitrate)
-    sender._RTCRtpSender__encoder = encoder
-    recovery = LiveRecoveryBudget()
+    sender._RTCRtpSender__encoder = PeerPacketizer(track)
+
+    def request_keyframe():
+        if track.layer:
+            track.layer.keyframe = True
+
+    sender._send_keyframe = request_keyframe
+    recovery = track.recovery
     retransmit = sender._retransmit
 
     async def bounded_retransmit(sequence_number):
         packet = sender._RTCRtpSender__rtp_history.get(sequence_number % RTP_HISTORY_SIZE)
         if packet and packet.sequence_number == sequence_number and recovery.allow(
-            packet, sender._RTCRtpSender__rtp_timestamp, encoder.target_bitrate
+            packet, sender._RTCRtpSender__rtp_timestamp, track.target_bitrate
         ):
             await retransmit(sequence_number)
 
     sender._retransmit = bounded_retransmit
-    encoder.recovery = recovery
-    return encoder

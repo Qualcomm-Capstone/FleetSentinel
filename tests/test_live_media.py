@@ -1,10 +1,12 @@
+import asyncio
 import io
 import json
 
 from PIL import Image
 
 from fleetsentinel_ingest.collection_policy import Collector
-from fleetsentinel_ingest.live_media import LatestFrames, read_stamp, stamp_preview
+from fleetsentinel_ingest.live_codec import PreviewTrack
+from fleetsentinel_ingest.live_media import LatestFrames, LiveEdge, read_stamp, stamp_preview
 from fleetsentinel_ingest.live_sessions import LiveSessions
 from fleetsentinel_ingest.telemetry_store import TelemetryStore
 
@@ -65,23 +67,22 @@ def test_media_capabilities_cannot_publish_as_reader_or_cross_camera(tmp_path):
     sessions.close()
 
 
-def test_congested_camera_reduces_all_requested_encoders_without_removing_a_screen():
-    from fleetsentinel_ingest.live_media import LiveEdge
-    from fleetsentinel_ingest.live_codec import LiveH264Encoder
+def test_whip_cameras_share_the_vehicle_to_relay_limit():
     edge = LiveEdge(None, "http://localhost:8889")
-    front, back = LiveH264Encoder(), LiveH264Encoder()
-    edge.publishers = {"CAM_FRONT": front, "CAM_BACK": back}
-    edge.rate_proposals = {"CAM_FRONT": 250_000, "CAM_BACK": 1_000_000}
+    front = PreviewTrack(edge, "CAM_FRONT", 2_000_000)
+    back = PreviewTrack(edge, "CAM_BACK", 2_000_000)
+    edge.publishers = {("CAM_FRONT", None): front, ("CAM_BACK", None): back}
+    edge.rate_proposals = {("CAM_FRONT", None): 250_000, ("CAM_BACK", None): 1_000_000}
     edge._share_rates()
     assert front.target_bitrate == back.target_bitrate == 250_000
     assert len(edge.publishers) == 2
-    edge.rate_proposals["CAM_FRONT"] = 400_000
+    assert front.layer is not back.layer
+    edge.rate_proposals["CAM_FRONT", None] = 400_000
     edge._share_rates()
     assert front.target_bitrate == back.target_bitrate == 400_000
 
 
 def test_simulator_preview_uses_arrival_freshness_without_rewriting_archive_time():
-    from fleetsentinel_ingest.live_media import LiveEdge
     now = [10.0]
     edge = LiveEdge(None, "http://localhost:8889", source_clock="simulation")
     edge.mailbox = LatestFrames(clock=lambda: now[0])
@@ -99,13 +100,10 @@ def test_simulator_preview_uses_arrival_freshness_without_rewriting_archive_time
 
 
 def test_relay_reclaims_retired_peer_rate_without_exceeding_budget():
-    from types import SimpleNamespace
-    from fleetsentinel_ingest.live_media import LiveEdge
-
     live = LiveEdge(None, "http://localhost")
     live.uplink_bps = 450_000
     peer, relay = ("CAM_FRONT", "peer"), ("CAM_FRONT", None)
-    live.publishers = {key: SimpleNamespace(target_bitrate=180_000) for key in (peer, relay)}
+    live.publishers = {key: PreviewTrack(live, key[0], 180_000) for key in (peer, relay)}
     live.rate_proposals = {key: 180_000 for key in (peer, relay)}
     live._retire_publisher(peer)
     assert live.rate_proposals == {relay: 360_000}
@@ -114,7 +112,6 @@ def test_relay_reclaims_retired_peer_rate_without_exceeding_budget():
 
 def test_shared_probe_and_alert_require_two_peers_of_one_camera(monkeypatch):
     from types import SimpleNamespace
-    from fleetsentinel_ingest.live_media import LiveEdge
     from fleetsentinel_ingest.live_rate import PeerPressure, UplinkRate
     from fleetsentinel_ingest.live_sessions import peer_tag
 
@@ -134,7 +131,7 @@ def test_shared_probe_and_alert_require_two_peers_of_one_camera(monkeypatch):
             target = rate.update(t, previous, 2_000_000, report=t, loss=.2)
             history.observe(t, rate, previous, target, 2_000_000)
         key = ("CAM_FRONT", peer)
-        edge.publishers[key] = SimpleNamespace(max_bitrate=2_000_000)
+        edge.publishers[key] = PreviewTrack(edge, key[0], 2_000_000)
         edge.rate_proposals[key] = target
 
     edge._notify_congestion(desired, [channel | {"peers": [p]} for p in channel["peers"]])
@@ -154,3 +151,147 @@ def test_shared_probe_and_alert_require_two_peers_of_one_camera(monkeypatch):
                      dict(command_id="cmd", stream="front", severity="severe", congested_peers=tags))]
     assert set(edge.rate_proposals.values()) == {125_000}
     assert sorted(edge.status()["congested_peers"]) == tags
+
+
+def test_only_slow_viewers_share_the_second_layer_and_rejoin_on_recovery():
+    edge = LiveEdge(None, "http://localhost")
+    keys = [("CAM_FRONT", peer) for peer in ("a", "b", "c")]
+    for key in keys:
+        edge.publishers[key] = PreviewTrack(edge, key[0], 2_000_000)
+        edge.rate_proposals[key] = 1_600_000
+    edge._share_rates()
+    a, b, c = edge.publishers.values()
+    high = a.layer
+    assert high is b.layer is c.layer and len(edge.layers) == 1
+    edge.rate_proposals[keys[1]] = 400_000
+    edge.rate_proposals[keys[2]] = 650_000
+    edge._share_rates()
+    assert b.layer is c.layer and b.layer.low and b.layer is not high
+    assert b.target_bitrate == c.target_bitrate == 400_000
+    assert a.layer is high and a.target_bitrate == 1_600_000
+    edge.rate_proposals[keys[1]] = 880_000
+    edge._share_rates()
+    assert b.layer is c.layer and b.target_bitrate == 500_000
+    edge.rate_proposals[keys[1]] = 1_600_000
+    edge._share_rates()
+    assert b.layer is high and len(edge.layers) == 2
+    edge._retire_publisher(keys[2])
+    assert list(edge.layers.values()) == [high]
+    edge._retire_publisher(keys[1])
+    edge._retire_publisher(keys[0])
+    assert not edge.layers
+
+
+def test_same_packet_is_shared_and_a_late_viewer_resumes_on_a_keyframe():
+    async def play():
+        edge = LiveEdge(None, "http://localhost", source_clock="simulation")
+        camera = "CAM_FRONT"
+        for peer in ("a", "b"):
+            edge.publishers[camera, peer] = PreviewTrack(edge, camera, 2_000_000)
+            edge.rate_proposals[camera, peer] = 1_000_000
+        edge._share_rates()
+        a, b = edge.publishers.values()
+        assert a.recovery is not b.recovery
+        buf = io.BytesIO()
+        Image.new("RGB", (960, 540), "orange").save(buf, "JPEG")
+        edge.offer(camera, 100_000, buf.getvalue())
+        left, right = await asyncio.gather(a.recv(), b.recv())
+        assert left is right and left.is_keyframe and a.layer.encoder.encode_calls == 1
+        for t in (150_000, 200_000):
+            edge.offer(camera, t, buf.getvalue())
+            await a.recv()
+        delayed = asyncio.create_task(b.recv())
+        await asyncio.sleep(.015)
+        assert not delayed.done()
+        edge.offer(camera, 250_000, buf.getvalue())
+        packet = await delayed
+        assert packet.is_keyframe and packet is await a.recv()
+        assert a.layer.encoder.encode_calls == 4
+        edge.rate_proposals[camera, "b"] = 480_000
+        edge._share_rates()
+        edge.offer(camera, 300_000, buf.getvalue())
+        one, two = await asyncio.gather(a.recv(), b.recv())
+        assert one is not two and two.is_keyframe and one.pts == two.pts
+        assert a.layer.encoder.encode_calls == 5 and b.layer.encoder.encode_calls == 1
+
+    async def run():
+        await asyncio.wait_for(play(), 3)
+
+    asyncio.run(run())
+
+
+def test_receiver_estimate_requires_congestion_and_does_not_affect_other_camera(monkeypatch):
+    from fleetsentinel_ingest.live_codec import PeerPacketizer
+
+    now = [10.0]
+    monkeypatch.setattr("fleetsentinel_ingest.live_media.time.monotonic", lambda: now[0])
+    edge = LiveEdge(None, "http://localhost")
+    for key in (("CAM_FRONT", "a"), ("CAM_FRONT", "b"), ("CAM_BACK", "c")):
+        edge.publishers[key] = PreviewTrack(edge, key[0], 2_000_000)
+        edge.rate_proposals[key] = 1_600_000
+    a, b, c = edge.publishers.values()
+    PeerPacketizer(b).target_bitrate = 300_000
+    edge._share_rates()
+    assert a.layer is b.layer and not b.layer.low
+    b.last_congestion = now[0]
+    edge._share_rates()
+    assert b.target_bitrate == 300_000 and b.layer.low
+    assert a.target_bitrate == c.target_bitrate == 1_600_000
+    assert a.layer is not c.layer
+    now[0] += 3
+    edge._share_rates()
+    assert b.layer is a.layer and not b.layer.low
+
+
+def test_relative_drop_selects_low_layer_without_flapping_at_the_boundary():
+    edge = LiveEdge(None, "http://localhost")
+    for peer in ("a", "b"):
+        key = ("CAM_FRONT", peer)
+        edge.publishers[key] = PreviewTrack(edge, "CAM_FRONT", 2_000_000)
+        edge.rate_proposals[key] = 2_000_000
+    edge._share_rates()
+    a, b = edge.publishers.values()
+    b.last_congestion = 1
+    for rate, low in [(1_400_000, True), (1_550_000, True), (1_750_000, False)]:
+        edge.rate_proposals["CAM_FRONT", "b"] = rate
+        edge._share_rates()
+        assert b.layer.low is low and not a.layer.low
+        if low:
+            assert a.target_bitrate == 2_000_000
+
+
+def test_disconnect_during_encode_keeps_the_shared_job_for_the_other_viewer():
+    async def play():
+        camera = "CAM_FRONT"
+        edge = LiveEdge(None, "http://localhost", source_clock="simulation")
+        for peer in ("a", "b"):
+            edge.publishers[camera, peer] = PreviewTrack(edge, camera, 2_000_000)
+            edge.rate_proposals[camera, peer] = 1_000_000
+        edge._share_rates()
+        a, b = edge.publishers.values()
+        started, resume = asyncio.Event(), asyncio.Event()
+        encode = edge._encode_camera
+
+        async def pause(*args):
+            started.set()
+            await resume.wait()
+            await encode(*args)
+
+        edge._encode_camera = pause
+        buf = io.BytesIO()
+        Image.new("RGB", (960, 540), "orange").save(buf, "JPEG")
+        edge.offer(camera, 100_000, buf.getvalue())
+        first = asyncio.create_task(a.recv())
+        second = asyncio.create_task(b.recv())
+        await started.wait()
+        first.cancel()
+        await asyncio.gather(first, return_exceptions=True)
+        edge._retire_publisher((camera, "a"))
+        resume.set()
+        assert (await second).is_keyframe
+        assert b.layer.encoder.encode_calls == 1 and not edge.encoding
+
+    async def run():
+        await asyncio.wait_for(play(), 3)
+
+    asyncio.run(run())
