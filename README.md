@@ -55,7 +55,7 @@ Qualcomm 기업 연계 캡스톤 [AutoNotify](https://github.com/Qualcomm-Capsto
 
 | 모듈 | 역할 |
 |---|---|
-| [edge](edge/) | 차량 수집기, MQTT 전송, 클립 업로드, 라이브 송출 |
+| [edge](edge/README.md) | 차량용 Edge Agent 설치와 실행, MQTT 전송, 클립 업로드, 라이브 송출 |
 | [simulation](simulation/) | Webots 시뮬레이션, nuScenes 재생, 관제 명령 처리 |
 | [edge/tests](edge/tests/) · [simulation/tests](simulation/tests/) | 차량 수집기 단위 테스트와 MQTT·WebRTC·Webots 통합 테스트 |
 | [service-signaling](backend/service-signaling/) | 차량과 브라우저 간 SDP 및 ICE 후보 교환 |
@@ -122,7 +122,7 @@ STUN_URL=stun:127.0.0.1:3478 TURN_URL=turn:127.0.0.1:3478 make simulator-live
 | `make api` / `make dashboard` | 별도 터미널에서 Spring API와 API에 연결한 관제 화면 실행 |
 | `make down` | 데이터 볼륨을 유지한 채 로컬 인프라 종료 |
 
-각 명령은 해당 구성 요소를 실행합니다. 차량 데이터가 들어오려면 수집기와 수집 서버(`make ingestion`)도 실행해야 합니다. [전체 명령 목록](Makefile) · [Kubernetes 배포와 차량 연결](k8s/README.md)
+각 명령은 해당 구성 요소를 실행합니다. 차량 데이터가 들어오려면 [차량 에이전트](edge/README.md)와 수집 서버(`make ingestion`)도 실행해야 합니다. [전체 명령 목록](Makefile) · [Kubernetes 배포와 차량 연결](k8s/README.md)
 
 </details>
 

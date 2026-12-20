@@ -55,7 +55,7 @@ After an unexpected stop, for example, the operator can review speed and steerin
 
 | Module | Responsibility |
 |---|---|
-| [edge](edge/) | Vehicle collection, MQTT delivery, clip uploads and live video |
+| [edge](edge/README.md) | Standalone vehicle agent, MQTT delivery, clip uploads and live video |
 | [simulation](simulation/) | Webots simulation, nuScenes replay, and fleet commands |
 | [edge/tests](edge/tests/) · [simulation/tests](simulation/tests/) | Edge unit tests and MQTT, WebRTC, and Webots integration tests |
 | [service-signaling](backend/service-signaling/) | SDP and ICE candidate exchange between vehicles and browsers |
@@ -122,7 +122,7 @@ For standalone use, supply the same `SIGNALING_SECRET` (at least 32 characters) 
 | `make api` / `make dashboard` | Start the Spring API and the API-backed console in separate terminals |
 | `make down` | Stop the local stack and keep data volumes |
 
-To receive vehicle data, also run the vehicle agent and telemetry ingestion service (`make ingestion`). [All commands](Makefile) · [Kubernetes deployment and vehicle connections](k8s/README.md)
+To receive vehicle data, also run the [vehicle agent](edge/README.md) and telemetry ingestion service (`make ingestion`). [All commands](Makefile) · [Kubernetes deployment and vehicle connections](k8s/README.md)
 
 </details>
 

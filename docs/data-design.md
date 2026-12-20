@@ -497,12 +497,12 @@ MQTT는 작업 제어와 메타데이터 교환에, HTTPS multipart는 파일 �
 SQLite에 저장한 뒤 파일의 pin을 해제한다. `part_urls`는 현재 `upload_id`를 반환한다.
 오래된 세대의 `complete`가 409로 돌아오면 차량은 새 세대를 조회하고 ETag를 비운 뒤 파트를 다시 전송한다.
 [서버 작업과 outbox](../backend/service-clip-upload/src/main/resources/db/migration/V1__clip_upload_jobs.sql) ·
-[차량 업로드 상태](../edge/fleetsentinel_ingest/clip_upload.py)
+[차량 업로드 상태](../edge/fleetsentinel_ingest/clips/upload.py)
 
 요청 시간 범위는 `[start_us, end_us)`다. 요청 여러 건이 한 파일을 공유할 수 있고,
 한 요청이 여러 회전 파일에 걸칠 수 있다. 조회 결과의 `coverage`는 요청 시각 범위와 확보 파일
 범위의 교집합을 합친 값이다. 센서별 프레임 연속성을 판단하려면 `missing`, 채널 목록,
-채널별 실제 메시지 수를 함께 확인한다. [파일 선택과 보존](../edge/fleetsentinel_ingest/raw_store.py)
+채널별 실제 메시지 수를 함께 확인한다. [파일 선택과 보존](../edge/fleetsentinel_ingest/clips/store.py)
 
 ### 5.4 실패 격리 `DlqEnvelope`
 
@@ -533,7 +533,7 @@ MCAP 메시지의 시각은 ns 단위이므로 원본 기록기는 관측 시각
 nuScenes의 차량 신호와 물리 파일은 관측별 시각을 유지하고 객체에는 키프레임 시각을 적용한다.
 별도 시계를 비교해 지연을 계산하려면 차량과 서버의 동기화 및 각 필드가 담는 시계 종류를 확인한다.
 [nuScenes 재생 시간축](../simulation/nuscenes/nuscenes_runtime.py) ·
-[MCAP 기록기](../edge/fleetsentinel_ingest/raw_recorder.py)
+[MCAP 기록기](../edge/fleetsentinel_ingest/clips/recorder.py)
 
 ### 6.2 지연 이력과 현재 상태
 
@@ -632,7 +632,7 @@ SQLite는 WAL 모드와 트랜잭션으로 수용·순번·ACK 기록을 처리�
 거절하고 이미 선택된 파일은 유지한다. 기간 제한은 파일 생성 시각, 구간 선택은 관측 시각을
 사용한다. 원천 발생량 25.89 MiB/s 기준으로 30초는 약 777 MiB, 1시간은 약 91 GiB이며
 이는 MCAP와 캘리브레이션 오버헤드를 제외한 크기다.
-[원본 spool과 사건 용량](../edge/fleetsentinel_ingest/raw_store.py)
+[원본 spool과 사건 용량](../edge/fleetsentinel_ingest/clips/store.py)
 
 ### 9.2 ClickHouse 테이블과 조회 뷰
 
@@ -684,8 +684,8 @@ Flink는 기본 4,096개 시퀀스 창으로 재전송 중복을 줄이고, 복�
 카메라·LiDAR·레이더와 이용 가능한 주변 신호·객체를 MCAP로 묶는다. 원본 메시지는 기존
 인코딩으로 복사한다. 분석 파일에 SQLite에서 병합한 `/context/signal`과
 `/context/perception`은 Protobuf이며, 메시지 스키마를 `FileDescriptorSet`으로 내장한다.
-[추출·분석 파일 생성](../edge/fleetsentinel_ingest/raw_exports.py) ·
-[MCAP 신호 스키마](../edge/fleetsentinel_ingest/incident_signals.py)
+[추출·분석 파일 생성](../edge/fleetsentinel_ingest/clips/exports.py) ·
+[MCAP 신호 스키마](../edge/fleetsentinel_ingest/clips/signals.py)
 
 nuScenes 실시간 재생은 위치·자세·속도·가속·IMU·조향·제동·페달·차량 상태 중 선별한 필드를
 원본 MCAP에 채널별 최대 약 20 Hz로 기록하고 급제동 시작 관측을 별도로 남긴다.
@@ -699,7 +699,7 @@ Webots 원본의 `/signals/*`에는 위치·IMU·차량 상태를 JSON으로 적
 시각의 MQTT 신호 중 가장 최근 값을 찾고, 1.5초를 넘으면 빈 값으로 표시한다.
 제동은 Webots의 지령값과 nuScenes의 계측 압력(bar)을 각각의 단위로 표시한다.
 [라이브 신호 규칙](../frontend/src/lib/liveSignals.ts) ·
-[원천별 라이브 신호 단위](../edge/fleetsentinel_ingest/live_signals.py)
+[원천별 라이브 신호 단위](../edge/fleetsentinel_ingest/live/signals.py)
 
 ---
 
