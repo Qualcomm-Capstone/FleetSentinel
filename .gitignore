@@ -80,3 +80,12 @@ evidence/
 /infra/observability/kafka-jmx-exporter.yml
 /infra/observability/prometheus-claim-check.yml
 /infra/observability/prometheus-flink.yml
+
+# Local agent instructions, diagram sources and experiment artifacts
+[Aa][Gg][Ee][Nn][Tt][Ss].[Mm][Dd]
+/docs/**/*.excalidraw
+/docs/**/*.excalidraw.*
+/docs/**/*.png
+!/docs/fleetsentinel-architecture.png
+/docs/**/*.html
+/docs/**/*-experiments.md
