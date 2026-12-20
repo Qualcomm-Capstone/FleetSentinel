@@ -97,7 +97,7 @@ Open the URL printed after `DEMO_READY`. Select **Webots 주행 시작** to star
 
 `make simulator-live` starts Spring signaling and an ephemeral coturn container. Use `LIVE_UPLINK_BPS=2000000 make simulator-live` and open the same camera in two browsers to trigger MediaMTX handover. With Chrome and Docker, `make live-routing-test` checks P2P, forced TURN and handover without a dataset.
 
-When at least two viewers of the same camera experience sustained congestion, the vehicle reports per-peer RTCP feedback and the controller switches that camera to MediaMTX. Run `make live-congestion-test` to limit the shared uplink while both viewers stay connected.
+Viewers of the same camera share one H.264 encoder per active quality level. A slow peer can move to a lower resolution independently. Sustained congestion on at least two peers of that camera triggers a switch to MediaMTX. Run `make live-cpu-test` to measure Python process CPU, encode rate and browser FPS for one to three viewers. Run `make live-congestion-test` to limit the shared uplink while both viewers stay connected.
 
 To provide a separate local coturn instance, generate a temporary secret and run the commands below in one shell. Stop the instance with `docker compose --env-file /dev/null -p fleet-live -f infra/live-media-compose.yml --profile turn down`.
 

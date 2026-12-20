@@ -48,7 +48,71 @@ def test_shared_uplink_congestion(broker, tmp_path, monkeypatch, duration, black
     asyncio.run(scenario(broker, tmp_path, False, uplink, duration, blackout))
 
 
-async def scenario(broker, work, force_turn, uplink=None, duration=None, blackout=False):
+@pytest.mark.skipif(os.getenv("RUN_LIVE_CONGESTION") != "1", reason="explicit single receiver gate")
+def test_single_receiver_congestion(broker, tmp_path, monkeypatch):
+    from tests.live_uplink import Uplink
+
+    uplink = Uplink()
+    uplink.install(monkeypatch)
+    asyncio.run(scenario(broker, tmp_path, False, uplink, single_receiver=True))
+
+
+@pytest.mark.skipif(os.getenv("RUN_LIVE_CPU") != "1", reason="explicit process CPU benchmark")
+def test_preview_cpu(broker, tmp_path, monkeypatch):
+    from fleetsentinel_ingest.live_codec import LiveH264Encoder, PeerPacketizer
+
+    calls = []
+    # Pin the encoder so REMB updates cannot change the benchmark workload.
+    monkeypatch.setattr(LiveH264Encoder, "target_bitrate",
+                        property(lambda self: 1_000_000, lambda self, value: None))
+    monkeypatch.setattr(PeerPacketizer, "target_bitrate", LiveH264Encoder.target_bitrate)
+    original = LiveH264Encoder._encode_frame
+
+    def counted(self, frame, force_keyframe=False):
+        result = original(self, frame, force_keyframe)
+        calls.append(id(self))
+        return result
+
+    monkeypatch.setattr(LiveH264Encoder, "_encode_frame", counted)
+    asyncio.run(scenario(broker, tmp_path, False, cpu_calls=calls))
+
+
+async def decoded(page):
+    return await page.evaluate("""async () => {
+        const stats = await window.testPc.getStats();
+        const r = [...stats.values()].find(s => s.type === 'inbound-rtp' && s.kind === 'video');
+        return [r.framesDecoded, r.frameWidth, r.bytesReceived, r.ssrc];
+    }""")
+
+
+async def measure_cpu(live, first, start, picture, calls):
+    # Includes the synthetic source and control loop in this Python process.
+    # Chrome, Spring, broker and MediaMTX run in separate processes.
+    pages = [first]
+    for viewers in (1, 2, 3):
+        if viewers > 1:
+            pages.append(await start())
+            await picture(pages[-1], "P2P")
+        await asyncio.sleep(5)
+        for _ in range(3):
+            before = [await decoded(page) for page in pages]
+            calls.clear()
+            start_wall, start_cpu = time.monotonic(), time.process_time()
+            await asyncio.sleep(8)
+            elapsed = time.monotonic() - start_wall
+            cpu = 100 * (time.process_time() - start_cpu) / elapsed
+            encoders, count = len(set(calls)), len(calls)
+            after = [await decoded(page) for page in pages]
+            fps = [round((a[0] - b[0]) / elapsed, 1) for a, b in zip(after, before)]
+            print(f"viewers={viewers} cpu={cpu:.2f}% encoders={encoders} "
+                  f"encodes/s={count / elapsed:.1f} decoded_fps={fps}", flush=True)
+            assert len(live.publishers) == viewers and all(peer for _, peer in live.publishers)
+            assert encoders == 1 and 15 <= count / elapsed <= 21
+            assert min(fps) >= 15 and all(a[1] == 960 for a in after)
+            assert all(a[2] > b[2] for a, b in zip(after, before))
+
+
+async def scenario(broker, work, force_turn, uplink=None, duration=None, blackout=False, *, cpu_calls=None, single_receiver=False):
     from playwright.async_api import async_playwright
     ident = secrets.token_hex(6)
     control_port, media_port, api_port, udp_port, ui_port = [port() for _ in range(5)]
@@ -60,7 +124,8 @@ async def scenario(broker, work, force_turn, uplink=None, duration=None, blackou
         vehicle = connect(broker, "vehicle-1", ["fleet/v1/vehicle-1/command"])
         resources.callback(vehicle.close)
         media_url = f"http://127.0.0.1:{media_port}"
-        control = LiveControl(work / "views.sqlite", operator, media_url, signaling=signal, uplink_bps=6_000_000 if uplink else 2_000_000)
+        control = LiveControl(work / "views.sqlite", operator, media_url, signaling=signal, uplink_bps=6_000_000 if uplink or cpu_calls is not None else 2_000_000,
+                              stream_bps=1_000_000 if cpu_calls is not None else 2_000_000)
         store = resources.enter_context(TelemetryStore(work / "edge.sqlite", "vehicle-1"))
         live = LiveEdge(store, media_url, publish=vehicle.publish, signaling_url=signal.url)
         collector = Collector(store, live_edge=live)
@@ -69,9 +134,9 @@ async def scenario(broker, work, force_turn, uplink=None, duration=None, blackou
         Image.new("RGB", (960, 540), "blue").save(image, "JPEG")
 
         frames = [image.getvalue()]
-        if uplink:
+        if uplink or cpu_calls is not None:
             from tests.live_uplink import moving_frames
-            frames = moving_frames()
+            frames = moving_frames((960, 540)) if cpu_calls is not None or single_receiver else moving_frames()
 
         async def source():
             index = 0
@@ -124,12 +189,17 @@ async def scenario(broker, work, force_turn, uplink=None, duration=None, blackou
 
                 first = await start()
                 await picture(first, "TURN" if force_turn else "P2P")
-                if uplink:
+                if cpu_calls is not None:
+                    await measure_cpu(live, first, start, picture, cpu_calls)
+                elif uplink:
                     second = await start()
                     await picture(second, "P2P")
                     receive = control.receive
                     try:
-                        await check_uplink(live, control, uplink, first, second, picture, duration, blackout)
+                        if single_receiver:
+                            await check_single_receiver(live, uplink, first, second, picture)
+                        else:
+                            await check_uplink(live, control, uplink, first, second, picture, duration, blackout)
                     finally:
                         control.receive = receive
                 elif not force_turn:
@@ -180,6 +250,17 @@ async def check_uplink(live, control, uplink, first, second, picture, duration, 
     await asyncio.sleep(10)
     assert len(live.publishers) == 2 and not relay_active()
     assert (uplink.sent - before) * 8 / 10 > 1_100_000
+    if duration == 1:
+        # The FIFO can absorb 550 ms of traffic. A 1 s dip needs more
+        # than 1.705 Mbps offered to actually drop any datagrams.
+        for _ in range(24):
+            before, start = uplink.sent, time.monotonic()
+            await asyncio.sleep(1)
+            offered = (uplink.sent - before) * 8 / (time.monotonic() - start)
+            if offered >= 2_100_000:
+                break
+        assert offered >= 2_100_000, offered
+        assert len(live.publishers) == 2 and not relay_active()
     decisions = []
     alerts = []
     receive = control.receive
@@ -241,3 +322,45 @@ async def check_uplink(live, control, uplink, first, second, picture, duration, 
         assert len(live.publishers) == 2
     for page, count in zip(pages, before):
         assert int(await page.get_by_test_id("live-metrics").get_attribute("data-frames")) > count + 7
+
+
+async def check_single_receiver(live, uplink, first, second, picture):
+    pages = (first, second)
+    await asyncio.sleep(10)
+    baseline = [await decoded(page) for page in pages]
+    print("starting widths", [row[1] for row in baseline], "targets",
+          [t.target_bitrate for t in live.publishers.values()], flush=True)
+    assert [row[1] for row in baseline] == [960, 960], baseline
+    assert list(live.layers) == [("CAM_FRONT", False)]
+    uplink.only_ssrc = baseline[1][3]
+    uplink.bps = 500_000
+    widths = []
+    for _ in range(16):
+        await asyncio.sleep(1)
+        current = [await decoded(page) for page in pages]
+        widths.append([a[1] for a in current])
+        assert [a[3] for a in current] == [a[3] for a in baseline], "unexpected peer restart"
+        if len(widths) == 8:
+            settled = current
+            started, cpu = time.monotonic(), time.process_time()
+    elapsed = time.monotonic() - started
+    usage = 100 * (time.process_time() - cpu) / elapsed
+    kbps = [round((a[2] - b[2]) * 8 / elapsed / 1000) for a, b in zip(current, settled)]
+    frames = [a[0] - b[0] for a, b in zip(current, settled)]
+    print(f"single receiver 500 kbps: widths={widths} kbps={kbps} decoded_frames={frames} "
+          f"dropped={uplink.dropped} mixed_cpu={usage:.2f}%", flush=True)
+    assert uplink.dropped > 0
+    assert all(a == 960 for a, _ in widths)
+    assert all(b == 640 for _, b in widths[-8:])
+    assert min(frames) > 7 and kbps[0] > kbps[1] and 0 < kbps[1] <= 550
+    assert len(live.layers) == 2
+    for page in pages:
+        assert not await page.evaluate("window.routes.length")
+        await picture(page, "P2P")
+    await second.get_by_role("button", name="시청 종료", exact=True).click()
+    for _ in range(50):
+        if list(live.layers) == [("CAM_FRONT", False)]:
+            break
+        await asyncio.sleep(.1)
+    assert list(live.layers) == [("CAM_FRONT", False)]
+    await picture(first, "P2P")
