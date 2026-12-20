@@ -29,9 +29,10 @@ import pytest
 from fleetsentinel_ingest.telemetry_codec import decode_protobuf, protobuf_bytes
 from fleetsentinel_ingest.collection_policy import Collector, Policy
 from fleetsentinel_ingest.fleet_replay import ReplayFeed, drained
-from fleetsentinel_ingest.mqtt_bridge import Bridge
+from tests.reference_bridge import Bridge
 from fleetsentinel_ingest.mqtt_contract import Batch
-from fleetsentinel_ingest.mqtt_runtime import EdgeRuntime, KafkaWriter
+from tests.reference_bridge import KafkaWriter
+from fleetsentinel_ingest.mqtt_runtime import EdgeRuntime
 from fleetsentinel_ingest.nuscenes_source import ChannelSignal, extract_native_signals
 from fleetsentinel_ingest.telemetry_store import TelemetryStore
 from tests.test_mqtt_integration import ROOT, connect, run, start_broker

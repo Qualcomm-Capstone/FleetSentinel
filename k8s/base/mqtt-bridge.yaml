@@ -17,10 +17,18 @@ spec:
         - name: bridge
           image: fleetsentinel/mqtt-bridge:0.1.0
           imagePullPolicy: IfNotPresent
-          args: [bridge, --host, mqtt, --port, '8883', --client-id, bridge,
-                 --ca, /pki/ca.crt, --cert, /pki/bridge.crt, --key, /pki/bridge.key,
-                 --bootstrap, '$(KAFKA_BOOTSTRAP)']
+          ports: [{name: metrics, containerPort: 9101}]
+          startupProbe:
+            httpGet: {path: /health/liveness, port: metrics}
+            periodSeconds: 3
+            failureThreshold: 60
+          livenessProbe:
+            httpGet: {path: /health/liveness, port: metrics}
+          readinessProbe:
+            httpGet: {path: /ready, port: metrics}
           env:
+            - {name: MQTT_URI, value: 'ssl://mqtt:8883'}
+            - {name: MQTT_PKI, value: /pki}
             - name: KAFKA_TOPIC_RECORDS
               valueFrom:
                 configMapKeyRef: {name: fleet-config, key: KAFKA_TOPIC_RECORDS}
@@ -28,8 +36,8 @@ spec:
               valueFrom:
                 configMapKeyRef: {name: fleet-config, key: KAFKA_BOOTSTRAP}
           resources:
-            requests: {cpu: 50m, memory: 64Mi}
-            limits: {memory: 256Mi}
+            requests: {cpu: 100m, memory: 256Mi}
+            limits: {memory: 512Mi}
           volumeMounts:
             - {name: pki, mountPath: /pki, readOnly: true}
       volumes:

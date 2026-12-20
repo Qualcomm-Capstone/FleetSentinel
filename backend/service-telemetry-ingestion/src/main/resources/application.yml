@@ -1,0 +1,26 @@
+spring:
+  application.name: service-telemetry-ingestion
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP:localhost:29092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.ByteArraySerializer
+      value-serializer: org.apache.kafka.common.serialization.ByteArraySerializer
+      acks: all
+      properties:
+        enable.idempotence: true
+        delivery.timeout.ms: 30000
+        request.timeout.ms: 20000
+        max.block.ms: 2000
+        buffer.memory: 33554432
+server.port: ${FLEET_BRIDGE_METRICS_PORT:9101}
+management:
+  endpoints.web:
+    base-path: /
+    exposure.include: health,prometheus
+    path-mapping.prometheus: metrics
+  endpoint.health.probes.enabled: true
+ingestion:
+  mqtt-uri: ${MQTT_URI:ssl://localhost:8883}
+  pki: ${MQTT_PKI:./mqtt-pki}
+  topic: ${KAFKA_TOPIC_RECORDS:telemetry.records}
+  max-inflight: 256

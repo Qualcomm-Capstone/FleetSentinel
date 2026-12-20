@@ -21,8 +21,8 @@ from mcap.records import Metadata
 from mcap.stream_reader import StreamReader
 import pytest
 
-from fleetsentinel_ingest.mqtt_bridge import Bridge
-from fleetsentinel_ingest.mqtt_runtime import KafkaWriter
+from tests.reference_bridge import Bridge
+from tests.reference_bridge import KafkaWriter
 from fleetsentinel_ingest.telemetry_store import TelemetryStore
 from fleetsentinel_ingest.webots_source import LIDAR_DTYPE, LIDAR_ENCODING, decode_lidar
 from fleetsentinel_ingest.webots_rig import profile_spec, RADARS

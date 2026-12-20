@@ -15,7 +15,7 @@ export COMPOSE COMPOSE_ENV_FILES FLEET_ENV_FILE
 mqtt-test: ## MQTT 수집 정책·보존·명령·저장 확인 단위 테스트
 	cd exploration && PYTHONPATH=. .venv/bin/python -m pytest -q tests/test_mqtt_binary.py tests/test_mqtt_collection.py tests/test_mqtt_edge_runtime.py tests/test_fleet_replay.py tests/test_nuscenes_stream.py tests/test_transmission.py tests/test_sqlite_storage.py tests/test_clip_mqtt.py tests/test_clip_commands.py tests/test_clip_upload.py tests/test_clip_crash_boundaries.py tests/test_clip_runtime.py tests/test_clip_https.py tests/test_raw_lifecycle.py
 
-mqtt-integration-test: ## 격리된 MQTT/Kafka 컨테이너로 mTLS·ACL·재전송·저장 확인 검증
+mqtt-integration-test: ingestion-build ## 격리된 MQTT/Kafka 컨테이너로 mTLS·ACL·재전송·저장 확인 검증
 	cd exploration && RUN_MQTT_INTEGRATION=1 PYTHONPATH=. .venv/bin/python -m pytest -q tests/test_mqtt_integration.py tests/test_fleet_replay_integration.py tests/test_clip_mqtt_integration.py
 
 NUSCENES_ARGS ?= --scene scene-0535 --state-dir data/nuscenes-edge
@@ -94,7 +94,7 @@ simulator-ingest: webots-ingest ## 기본 Webots 신호를 MQTT로 수집
 simulator-test: webots-test webots-native-test ## Webots 단위 검증 및 실제 12센서/MCAP 검증
 simulator-viewer: ## 완료한 Webots MCAP를 브라우저 재생용으로 준비
 	PYTHONPATH=exploration exploration/.venv/bin/python exploration/scripts/prepare_webots_viewer.py --state-dir $(WEBOTS_STATE)
-simulator-live: ## Webots 카메라 → MediaMTX 라이브·원본 저장 데모 (Node 22.12+)
+simulator-live: ingestion-build ## Webots 카메라 → MediaMTX 라이브·원본 저장 데모 (Node 22.12+)
 	PYTHONPATH=exploration exploration/.venv/bin/python exploration/scripts/live_demo.py --node $(NODE)
 
 .PHONY: fleet-plan fleet-replay
@@ -155,6 +155,13 @@ GRADLE := ./backend/gradlew -p backend --console=plain
 
 certs: ## 개발용 사설 CA + 차량 인증서 발급 (pki/)
 	PKI_DIR=$(PKI) bash scripts/gen-certs.sh vehicle-0001 vehicle-0002
+
+.PHONY: ingestion-build ingestion
+ingestion-build: ## Spring 텔레메트리 수집 서버 빌드
+	$(GRADLE) :service-telemetry-ingestion:bootJar
+
+ingestion: ingestion-build ## MQTT_PKI와 KAFKA_BOOTSTRAP으로 수집 서버 실행
+	"$(JAVA21_BIN)" -jar backend/service-telemetry-ingestion/build/libs/service-telemetry-ingestion-0.1.0.jar
 
 gateway-test: ## 게이트웨이 테스트 — 단위 + 통합 (임베디드 Kafka로 mTLS·사칭 차단까지)
 	$(GRADLE) :service-clip-upload:check

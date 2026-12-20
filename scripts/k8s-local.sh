@@ -47,9 +47,9 @@ for certificate in "$state/mqtt-pki/server.crt" "$state/mqtt-pki/clip-service.cr
     echo 'Local certificate expired; renew the local PKI before applying.' >&2; exit 1;
   }
 done
-./backend/gradlew -p backend :service-clip-upload:bootJar --console=plain
+./backend/gradlew -p backend :service-clip-upload:bootJar :service-telemetry-ingestion:bootJar --console=plain
 docker build -t fleetsentinel/gateway:0.1.0 backend/service-clip-upload
-docker build -f infra/mqtt-bridge.Dockerfile -t fleetsentinel/mqtt-bridge:0.1.0 .
+docker build -f backend/service-telemetry-ingestion/Dockerfile -t fleetsentinel/mqtt-bridge:0.1.0 backend/service-telemetry-ingestion/build/libs
 "$kind_bin" load docker-image --name "$cluster" fleetsentinel/gateway:0.1.0 fleetsentinel/mqtt-bridge:0.1.0
 # Reuse available local images; missing images are pulled by Kubernetes.
 for image in emqx:5.8.8 nginx:1.30.6-alpine postgres:17.11-alpine \

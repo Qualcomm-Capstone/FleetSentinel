@@ -9,7 +9,7 @@ import pytest
 
 from fleetsentinel_ingest.collection_policy import Policy
 from fleetsentinel_ingest.fleet_replay import assign_vehicles
-from fleetsentinel_ingest.mqtt_bridge import Bridge
+from tests.reference_bridge import Bridge
 from fleetsentinel_ingest.telemetry_store import TelemetryStore
 from tests.test_fleet_replay import load_cli, signal
 from tests.test_mqtt_integration import broker, connect  # noqa: F401

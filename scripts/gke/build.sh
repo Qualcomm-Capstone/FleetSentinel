@@ -16,13 +16,9 @@ push() {
     --provenance=false --push -t "$repo/$1:$tag" "$stage/$1"
 }
 if [[ -z ${1:-} || $1 == bridge ]]; then
-  mkdir -p "$stage/bridge"/{infra,exploration/scripts,edge/fleetsentinel_ingest/proto}
-  cp infra/mqtt-bridge.requirements.txt "$stage/bridge/infra/"
-  printf '\nprometheus-client==0.23.1\nopentelemetry-sdk==1.46.1\nopentelemetry-exporter-otlp-proto-http==1.46.1\n' >> "$stage/bridge/infra/mqtt-bridge.requirements.txt"
-  cp edge/fleetsentinel_ingest/*.py "$stage/bridge/edge/fleetsentinel_ingest/"
-  cp edge/fleetsentinel_ingest/proto/*.py "$stage/bridge/edge/fleetsentinel_ingest/proto/"
-  cp exploration/scripts/mqtt_ingest.py "$stage/bridge/exploration/scripts/"
-  cp infra/mqtt-bridge.Dockerfile "$stage/bridge/Dockerfile"
+  ./backend/gradlew -p backend :service-telemetry-ingestion:bootJar
+  cp backend/service-telemetry-ingestion/{Dockerfile,build/libs/service-telemetry-ingestion-0.1.0.jar} "$stage/bridge/"
+  printf '**\n!Dockerfile\n!service-telemetry-ingestion-0.1.0.jar\n' > "$stage/bridge/.dockerignore"
   push bridge
 fi
 if [[ -z ${1:-} || $1 == kafka ]]; then

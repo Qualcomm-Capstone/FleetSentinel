@@ -305,25 +305,6 @@ class Connection:
         self.client.loop_stop()
 
 
-class KafkaWriter:
-    def __init__(self, bootstrap):
-        from confluent_kafka import Producer
-        self.producer = Producer({"bootstrap.servers": bootstrap, "enable.idempotence": True,
-                                  "acks": "all", "delivery.timeout.ms": 30000,
-                                  "queue.buffering.max.messages": 32768,
-                                  "queue.buffering.max.kbytes": 32768})
-
-    def send(self, topic, key, payload, headers, completed):
-        self.producer.produce(topic, value=payload, key=key, headers=headers,
-                              on_delivery=lambda error, message: completed(error))
-
-    def poll(self):
-        self.producer.poll(0)
-
-    def close(self):
-        self.producer.flush(10)
-
-
 def edge_receive(collector, pump, connection, topic, payload):
     if topic == f"fleet/v1/{collector.store.vehicle_id}/command":
         result = collector.command(json.loads(payload))

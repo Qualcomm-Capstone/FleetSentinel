@@ -22,8 +22,7 @@ import uuid
 
 from aiohttp import ClientSession, web
 from fleetsentinel_ingest.live_control import LIVE_TOPICS, LiveControl
-from fleetsentinel_ingest.mqtt_bridge import Bridge
-from fleetsentinel_ingest.mqtt_runtime import KafkaWriter
+from tests.spring_ingestion import ingestion
 from tests.test_mqtt_integration import ROOT, broker, kafka, connect, run
 from tests.webots_raw_pipeline_support import clip_services, port
 
@@ -82,11 +81,7 @@ async def main():
         services = resources.enter_context(clip_services(broker=mqtt, bootstrap=bootstrap,
             topic='telemetry.records', vehicle='vehicle-1', tmp_path=work, evidence_dir=work,
             run_id=ident, raw_report=dict(files=[], cleanup_errors=[])))
-        bridge_conn = connect(mqtt, 'bridge', ['$share/ingestion/fleet/v1/+/up/+'])
-        resources.callback(bridge_conn.close)
-        writer = KafkaWriter(bootstrap)
-        resources.callback(writer.close)
-        bridge = Bridge(writer, bridge_conn.publish)
+        resources.enter_context(ingestion(mqtt, bootstrap, work))
         operator = connect(mqtt, 'command-service', LIVE_TOPICS)
         resources.callback(operator.close)
         control = LiveControl(work / 'control.sqlite', operator, media_url, media_api_url=f'http://127.0.0.1:{api_port}')
@@ -188,8 +183,6 @@ paths:
                                                    start_new_session=True)
                         started = time.monotonic()
                         state.update(running=True, starting=False, elapsed=0.)
-                    bridge_conn.drain(bridge.receive)
-                    writer.poll()
                     if process:
                         state['elapsed'] = time.monotonic() - started
                         code = process.poll()

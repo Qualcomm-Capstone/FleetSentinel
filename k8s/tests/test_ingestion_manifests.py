@@ -61,7 +61,11 @@ def test_presigned_https_endpoint_and_proxy_preserve_signature(resources):
     assert 'ssl_certificate_key' in proxy['default.conf']
 
 def test_local_has_bridge_database_bootstrap_without_unrelated_flink_jobs(resources):
-    assert ('Deployment', 'mqtt-bridge') in resources
+    ingestion = resources['Deployment', 'mqtt-bridge']['spec']['template']['spec']['containers'][0]
+    assert 'args' not in ingestion
+    assert ingestion['readinessProbe']['httpGet']['path'] == '/ready'
+    assert ingestion['startupProbe']['httpGet']['path'] == '/health/liveness'
+    assert any(e.get('value') == 'ssl://mqtt:8883' for e in ingestion['env'])
     assert ('StatefulSet', 'postgres') in resources
     assert ('Job', 'minio-init') in resources
     assert ('Job', 'kafka-topics') in resources

@@ -21,9 +21,10 @@ import paho.mqtt.client as mqtt
 from tests.telemetry_fixtures import signal_payload
 from fleetsentinel_ingest.collection_policy import Collector, Policy
 from fleetsentinel_ingest.transmission import TransmissionScheduler
-from fleetsentinel_ingest.mqtt_bridge import Bridge
+from tests.reference_bridge import Bridge
 from fleetsentinel_ingest.mqtt_contract import PROTOBUF_MAGIC, canonical
-from fleetsentinel_ingest.mqtt_runtime import Connection, EdgePump, EdgeRuntime, KafkaWriter, edge_receive
+from fleetsentinel_ingest.mqtt_runtime import Connection, EdgePump, EdgeRuntime, edge_receive
+from tests.reference_bridge import KafkaWriter
 from fleetsentinel_ingest.telemetry_store import TelemetryStore
 
 pytestmark = pytest.mark.skipif(os.environ.get("RUN_MQTT_INTEGRATION") != "1",
@@ -425,3 +426,41 @@ def test_clickhouse_roster_ignores_late_history_and_preserves_zero_coordinate():
     assert rows[0]["last_lat"] == 0 and rows[0]["last_lon"] == 127
     assert rows[0]["location"] == "current" and rows[0]["scene_id"] == "new"
     assert rows[1]["last_lat"] is None and rows[1]["last_lon"] is None
+
+
+def test_spring_ingestion_contract_and_replay(broker, kafka, tmp_path):
+    import urllib.request
+    from confluent_kafka import Consumer
+    from fleetsentinel_ingest.mqtt_contract import Batch, Record, ack_for
+    from tests.spring_ingestion import ingestion
+    edge = connect(broker, "vehicle-1", ["fleet/v1/vehicle-1/ack/+"])
+    consumer = Consumer({"bootstrap.servers": kafka, "group.id": uuid.uuid4().hex,
+                         "auto.offset.reset": "earliest", "enable.auto.commit": False})
+    consumer.subscribe(["telemetry.records"])
+    try:
+        batch = Batch.create("vehicle-1", "boot-1", "status", [
+            Record(i, "signal", signal_payload(b"sample")) for i in (7, 8)])
+        receipts = []
+        def received():
+            edge.drain(lambda topic, payload: receipts.append((topic, payload)))
+            return bool(receipts)
+        for _ in range(2):
+            with ingestion(broker, kafka, tmp_path) as url:
+                receipts.clear()
+                edge.publish(batch.topic(), batch.wire())
+                until(received, timeout=30)
+                assert receipts == [("fleet/v1/vehicle-1/ack/status", canonical(ack_for(batch)))]
+                for seq in (7, 8):
+                    item = consumer.poll(15)
+                    assert item and not item.error() and item.key() == b"vehicle-1"
+                    headers = dict(item.headers())
+                    assert headers["seq"] == str(seq).encode()
+                    assert headers["boot_id"] == str(uuid.uuid5(uuid.NAMESPACE_URL,
+                        "fleet:v1:vehicle-1:boot-1:status")).encode()
+                    assert headers["source_boot_id"] == b"boot-1"
+                    assert headers["stream_id"] == b"status"
+                with urllib.request.urlopen(url + "/metrics") as metrics:
+                    assert b"fleet_bridge_delivery_seconds_count 2" in metrics.read()
+    finally:
+        edge.close()
+        consumer.close()

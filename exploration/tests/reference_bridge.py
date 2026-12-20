@@ -1,9 +1,9 @@
-"""MQTT -> Kafka bridge. At-least-once delivery; downstream keys are stable on retry."""
+"""Python reference for legacy simulation tests only. At-least-once delivery; downstream keys are stable on retry."""
 import threading
 import uuid
 
-from .mqtt_contract import Batch, ack_for, canonical
-from .telemetry_codec import protobuf_bytes
+from fleetsentinel_ingest.mqtt_contract import Batch, ack_for, canonical
+from fleetsentinel_ingest.telemetry_codec import protobuf_bytes
 
 
 class Bridge:
@@ -51,3 +51,22 @@ class Bridge:
             except Exception as exc:
                 complete(index, exc)
         return True
+
+
+class KafkaWriter:
+    def __init__(self, bootstrap):
+        from confluent_kafka import Producer
+        self.producer = Producer({"bootstrap.servers": bootstrap, "enable.idempotence": True,
+                                  "acks": "all", "delivery.timeout.ms": 30000,
+                                  "queue.buffering.max.messages": 32768,
+                                  "queue.buffering.max.kbytes": 32768})
+
+    def send(self, topic, key, payload, headers, completed):
+        self.producer.produce(topic, value=payload, key=key, headers=headers,
+                              on_delivery=lambda error, message: completed(error))
+
+    def poll(self):
+        self.producer.poll(0)
+
+    def close(self):
+        self.producer.flush(10)

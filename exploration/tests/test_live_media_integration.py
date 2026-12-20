@@ -243,8 +243,8 @@ paths:
                     topic="telemetry.records", vehicle="vehicle-1", tmp_path=tmp_path,
                     evidence_dir=evidence, run_id=run_id, raw_report=archive))
             if archive_bootstrap or signal_bootstrap:
-                from fleetsentinel_ingest.mqtt_runtime import KafkaWriter
-                from fleetsentinel_ingest.mqtt_bridge import Bridge
+                from tests.reference_bridge import KafkaWriter
+                from tests.reference_bridge import Bridge
                 bridge_conn = connect(broker, "bridge", ["$share/ingestion/fleet/v1/+/up/+"])
                 resources.callback(bridge_conn.close)
                 writer = KafkaWriter(archive_bootstrap or signal_bootstrap)

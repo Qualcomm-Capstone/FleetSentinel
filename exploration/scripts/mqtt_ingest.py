@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Opt-in MQTT path: edge JSONL signal adapter, ingestion bridge, operator dispatcher.
+"""Opt-in MQTT path: edge JSONL signal adapter, operator dispatcher.
 
 Run from exploration with PYTHONPATH=. .venv/bin/python scripts/mqtt_ingest.py --help.
 Input is vehicle-signal JSON (timestamps in microseconds), optionally wrapped as
@@ -19,15 +19,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from fleetsentinel_ingest.collection_policy import Collector, Policy
 from fleetsentinel_ingest.command_service import CommandStore
-from fleetsentinel_ingest.mqtt_bridge import Bridge
 from fleetsentinel_ingest.mqtt_contract import canonical, identity
-from fleetsentinel_ingest.mqtt_runtime import Connection, EdgeRuntime, KafkaWriter, RawReplayRuntime
+from fleetsentinel_ingest.mqtt_runtime import Connection, EdgeRuntime, RawReplayRuntime
 from fleetsentinel_ingest.telemetry_store import TelemetryStore
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("role", choices=["edge", "bridge", "operator"])
+    parser.add_argument("role", choices=["edge", "operator"])
     parser.add_argument("--host", default=os.getenv("MQTT_HOST") or "localhost")
     parser.add_argument("--port", type=int, default=os.getenv("MQTT_PORT") or 8883)
     for flag in ("ca", "cert", "key"):
@@ -37,8 +36,6 @@ def main():
     parser.add_argument("--db", type=Path, help="required for edge/operator; never automatically cleared")
     parser.add_argument("--policy", type=Path, help="initial edge policy JSON; persisted commands take precedence")
     parser.add_argument("--command", type=Path, help="operator command JSON; omit to resume pending commands")
-    parser.add_argument("--bootstrap", default=os.getenv("KAFKA_BOOTSTRAP") or "localhost:29092")
-    parser.add_argument("--topic", default=os.getenv("KAFKA_TOPIC_RECORDS") or "telemetry.records")
     parser.add_argument("--retention-ms", type=int, default=3600000)
     parser.add_argument("--max-pending-bytes", type=int, default=256 * 1024 * 1024)
     parser.add_argument("--max-db-bytes", type=int, default=2 * 1024 ** 3,
@@ -56,7 +53,7 @@ def main():
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
     identity(args.client_id)
-    if args.role in ("edge", "operator") and args.db is None:
+    if args.db is None:
         parser.error("--db is required")
     if args.raw_spool or args.raw_mcap or args.retry_failed_clips:
         if args.role != "edge" or not args.raw_spool:
@@ -69,8 +66,6 @@ def main():
         identity(args.vehicle)
         subscriptions = [f"fleet/v1/{args.vehicle}/ack/+", f"fleet/v1/{args.vehicle}/command",
                          f"fleet/v1/{args.vehicle}/clip/response"]
-    elif args.role == "bridge":
-        subscriptions = ["$share/ingestion/fleet/v1/+/up/+"]
     else:
         subscriptions = ["fleet/v1/+/reported"]
     connection = Connection(args.client_id, args.host, args.port, args.ca, args.cert, args.key, subscriptions)
@@ -102,13 +97,6 @@ def main():
                     samples.put(line)
             threading.Thread(target=read_input, daemon=True).start()
             edge_runtime = EdgeRuntime(collector, connection, samples)
-        elif args.role == "bridge":
-            resource = KafkaWriter(args.bootstrap)
-            if os.getenv("FLEET_BRIDGE_METRICS_PORT"):
-                from fleetsentinel_ingest.bridge_observability import ObservedWriter
-                resource = ObservedWriter(resource, connection, int(os.environ["FLEET_BRIDGE_METRICS_PORT"]))
-            bridge = Bridge(resource, connection.publish, topic=args.topic)
-            receive = bridge.receive
         else:
             resource = CommandStore(args.db)
             if args.command:
@@ -132,9 +120,7 @@ def main():
                     edge_runtime.tick(now, int(time.monotonic() * 1000))
                 else:
                     connection.drain(receive)
-                    if args.role == "bridge":
-                        resource.poll()
-                    elif now >= next_command:
+                    if now >= next_command:
                         for command in resource.pending(now):
                             connection.publish(f"fleet/v1/{command['vehicle_id']}/command", canonical(command))
                         next_command = now + 2000

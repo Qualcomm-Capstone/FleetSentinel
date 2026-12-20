@@ -9,7 +9,7 @@ from tests.telemetry_fixtures import signal_payload
 from fleetsentinel_ingest.mqtt_contract import Batch, Record, ack_for
 from fleetsentinel_ingest.telemetry_store import TelemetryStore, CapacityError
 from fleetsentinel_ingest.collection_policy import Collector, Policy
-from fleetsentinel_ingest.mqtt_bridge import Bridge
+from tests.reference_bridge import Bridge
 from fleetsentinel_ingest.transmission import TransmissionScheduler
 
 

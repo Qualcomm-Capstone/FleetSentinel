@@ -214,7 +214,7 @@ def test_stream_reaches_kafka_bridge_and_object_uploader_with_matching_receipts(
     import hashlib
     import queue
     from fleetsentinel_ingest.mqtt_runtime import EdgeRuntime
-    from fleetsentinel_ingest.mqtt_bridge import Bridge
+    from tests.reference_bridge import Bridge
     from fleetsentinel_ingest.clip_upload import ClipUploader
     from tests.test_mqtt_edge_runtime import FakeConnection
     from tests.test_mqtt_collection import FakeKafka

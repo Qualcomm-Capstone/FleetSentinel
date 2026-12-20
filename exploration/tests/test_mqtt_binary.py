@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from fleetsentinel_ingest.mqtt_bridge import Bridge
+from tests.reference_bridge import Bridge
 from fleetsentinel_ingest.mqtt_contract import MAX_BYTES, MAX_RECORDS, PROTOBUF_MAGIC, Batch, Record
 from fleetsentinel_ingest.proto import ingest_pb2
 from fleetsentinel_ingest.telemetry_codec import local_bytes

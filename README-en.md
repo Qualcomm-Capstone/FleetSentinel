@@ -43,7 +43,7 @@ After an unexpected stop, for example, the operator can review speed and steerin
 ## Key Design Decisions
 
 - **Recovery after disconnects**<br>
-  The vehicle keeps outgoing batches in a SQLite outbox. The MQTT bridge acknowledges a batch only after Kafka stores its records. When the vehicle reconnects, it resends unacknowledged batches.
+  The vehicle keeps outgoing batches in a SQLite outbox. The telemetry ingestion service acknowledges a batch only after Kafka stores its records. When the vehicle reconnects, it resends unacknowledged batches.
 - **Independent storage and alerting**<br>
   Two Flink jobs consume `telemetry.records` independently. If ClickHouse writes slow down, the alert job can still evaluate vehicle state. The Spring API streams events from `fleet.alerts` to the console over SSE.
 - **Selective uploads**<br>
@@ -56,7 +56,8 @@ After an unexpected stop, for example, the operator can review speed and steerin
 | Module | Responsibility |
 |---|---|
 | [edge](edge/) | Vehicle collection, MQTT delivery, clip uploads and live video |
-| [exploration](exploration/) | Webots simulation, nuScenes replay, vehicle agent, MQTT bridge, and fleet commands |
+| [exploration](exploration/) | Webots simulation, nuScenes replay, and fleet commands |
+| [service-telemetry-ingestion](backend/service-telemetry-ingestion/) | MQTT batch validation, Kafka publishing and storage acknowledgments |
 | [service-clip-upload](backend/service-clip-upload/) | Clip uploads, PostgreSQL job tracking, and legacy gRPC ingestion |
 | [flink-pipeline](flink-pipeline/) | Validation, deduplication, coordinate transforms, ClickHouse writes, and alert detection |
 | [service-api](backend/service-api/) | Vehicle status, trip statistics, clip queries, and real-time alerts |
@@ -106,7 +107,7 @@ Open the URL printed after `DEMO_READY`. Select **Webots 주행 시작** to star
 | `make api` / `make dashboard` | Start the Spring API and the API-backed console in separate terminals |
 | `make down` | Stop the local stack and keep data volumes |
 
-To receive vehicle data, also run the vehicle agent and MQTT bridge. [All commands](Makefile) · [Kubernetes deployment and vehicle connections](k8s/README.md)
+To receive vehicle data, also run the vehicle agent and telemetry ingestion service (`make ingestion`). [All commands](Makefile) · [Kubernetes deployment and vehicle connections](k8s/README.md)
 
 </details>
 

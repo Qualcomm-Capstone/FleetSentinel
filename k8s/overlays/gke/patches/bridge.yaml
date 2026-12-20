@@ -6,8 +6,6 @@ spec:
     spec:
       containers:
         - name: bridge
-          ports: [{name: metrics, containerPort: 9101}]
           env:
             - {name: FLEET_BRIDGE_METRICS_PORT, value: "9101"}
             - {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://alloy.observability.svc:4318"}
-          readinessProbe: {tcpSocket: {port: metrics}}

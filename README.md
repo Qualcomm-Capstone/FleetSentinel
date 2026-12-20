@@ -43,7 +43,7 @@ Qualcomm 기업 연계 캡스톤 [AutoNotify](https://github.com/Qualcomm-Capsto
 ## 핵심 설계
 
 - **전송 중단과 복구**<br>
-  차량은 전송할 신호를 SQLite에 보관합니다. MQTT 브리지가 Kafka 저장을 확인한 뒤 응답하면 해당 배치를 전송 대기 목록에서 지웁니다. 연결이 끊겼다가 복구되면 미확인 배치부터 다시 보냅니다.
+  차량은 전송할 신호를 SQLite에 보관합니다. Telemetry Ingestion Service가 Kafka 저장을 확인한 뒤 응답하면 해당 배치를 전송 대기 목록에서 지웁니다. 연결이 끊겼다가 복구되면 미확인 배치부터 다시 보냅니다.
 - **저장과 경보 처리 분리**<br>
   두 Flink 잡이 Kafka의 `telemetry.records`를 독립적으로 읽습니다. ClickHouse 적재가 지연돼도 경보 잡은 차량 상태를 계속 판정하고, Spring API는 `fleet.alerts`의 경보를 SSE로 전달합니다.
 - **센서 원본의 구간 업로드**<br>
@@ -56,7 +56,8 @@ Qualcomm 기업 연계 캡스톤 [AutoNotify](https://github.com/Qualcomm-Capsto
 | 모듈 | 역할 |
 |---|---|
 | [edge](edge/) | 차량 수집기, MQTT 전송, 클립 업로드, 라이브 송출 |
-| [exploration](exploration/) | Webots 시뮬레이션, nuScenes 재생, MQTT 브리지, 관제 명령 처리 |
+| [exploration](exploration/) | Webots 시뮬레이션, nuScenes 재생, 관제 명령 처리 |
+| [service-telemetry-ingestion](backend/service-telemetry-ingestion/) | MQTT 배치 검증, Kafka 기록, 저장 ACK 전송 |
 | [service-clip-upload](backend/service-clip-upload/) | 클립 업로드 제어, PostgreSQL 작업 관리, 기존 gRPC 수집 |
 | [flink-pipeline](flink-pipeline/) | 신호 검증과 중복 제거, 좌표 변환, ClickHouse 적재, 이상 탐지 |
 | [service-api](backend/service-api/) | 차량 상태·운행 통계·클립 조회, 실시간 경보 전송 |
@@ -106,7 +107,7 @@ make simulator-live
 | `make api` / `make dashboard` | 별도 터미널에서 Spring API와 API에 연결한 관제 화면 실행 |
 | `make down` | 데이터 볼륨을 유지한 채 로컬 인프라 종료 |
 
-각 명령은 해당 구성 요소를 실행합니다. 차량 데이터가 들어오려면 수집기와 MQTT 브리지도 실행해야 합니다. [전체 명령 목록](Makefile) · [Kubernetes 배포와 차량 연결](k8s/README.md)
+각 명령은 해당 구성 요소를 실행합니다. 차량 데이터가 들어오려면 수집기와 수집 서버(`make ingestion`)도 실행해야 합니다. [전체 명령 목록](Makefile) · [Kubernetes 배포와 차량 연결](k8s/README.md)
 
 </details>
 

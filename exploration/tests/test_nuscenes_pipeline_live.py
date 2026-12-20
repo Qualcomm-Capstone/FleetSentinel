@@ -22,8 +22,9 @@ from mcap.reader import make_reader
 from fleetsentinel_ingest.telemetry_codec import decode_protobuf, encode_signal, protobuf_bytes, protobuf_row
 from fleetsentinel_ingest.incident_signals import SAMPLE_INTERVAL_US, SIGNAL_TOPIC, selected_signal
 from fleetsentinel_ingest.collection_policy import Collector, Policy
-from fleetsentinel_ingest.mqtt_runtime import EdgeRuntime, KafkaWriter
-from fleetsentinel_ingest.mqtt_bridge import Bridge
+from tests.reference_bridge import KafkaWriter
+from fleetsentinel_ingest.mqtt_runtime import EdgeRuntime
+from tests.reference_bridge import Bridge
 from fleetsentinel_ingest.mqtt_contract import Batch, canonical
 from fleetsentinel_ingest.nuscenes_player import iter_scene_events, scene_calibration
 from fleetsentinel_ingest.nuscenes_runtime import SceneReplay
