@@ -1,6 +1,3 @@
-"""Bounded, nonblocking vehicle signal input. Only the owner thread admits rows."""
-
-from contextlib import contextmanager
 import io
 import json
 import logging
@@ -9,6 +6,7 @@ import os
 import select
 import stat
 import sys
+from contextlib import contextmanager
 
 from ..agent.ownership import exclusive_owner
 from ..collection_policy import MAX_ANOMALY_US
@@ -69,7 +67,7 @@ class JsonLines:
         except FileExistsError:
             if fifo.is_symlink() or not fifo.is_fifo():
                 raise ValueError("expected a named pipe")
-        # Keep a writer open so the next adapter can reconnect without an EOF loop.
+        # 입력 장치가 다시 연결될 때까지 EOF가 반복되지 않도록 쓰기 쪽을 열어 둔다.
         fd = os.open(fifo, os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW)
         try:
             if not stat.S_ISFIFO(os.fstat(fd).st_mode):

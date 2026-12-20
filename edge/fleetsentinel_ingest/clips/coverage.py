@@ -1,18 +1,12 @@
-"""Observed camera ranges; never infer camera availability from another sensor.
-
-A gap exceeding 250ms breaks coverage (raw nuScenes cameras run around 12Hz).
-This is a coverage tolerance, not a promise that every nominal frame exists.
-"""
-
 CAMERA_MAX_GAP_US = 250_000
 
 
 def scan_camera_ranges(stream, limit):
-    """Index an old immutable MCAP prefix without changing any source bytes."""
     from mcap.records import Channel, Message
     from mcap.stream_reader import StreamReader
+
     channels, ranges = {}, {}
-    records = iter(StreamReader(stream, record_size_limit=256 * 1024 ** 2).records)
+    records = iter(StreamReader(stream, record_size_limit=256 * 1024**2).records)
     while stream.tell() < limit:
         try:
             record = next(records)
@@ -41,14 +35,36 @@ def video_ranges(snapshots, camera, start, end):
     for snapshot in snapshots:
         intervals = snapshot.get("camera_ranges", {}).get("/camera/" + camera, [])
         for index, (lo, hi) in enumerate(intervals):
-            if (index == 0 and previous is not None and result
-                    and snapshot.get("previous_file_id") is not None
-                    and snapshot.get("previous_file_id") == previous.get("file_id")
-                    and snapshot.get("scene_id") == previous.get("scene_id")
-                    and previous.get("camera_ranges", {}).get("/camera/" + camera)
-                    and 0 <= lo - (result[-1][1] - 1) <= CAMERA_MAX_GAP_US):
+            if (
+                index == 0
+                and previous is not None
+                and result
+                and snapshot.get("previous_file_id") is not None
+                and snapshot.get("previous_file_id") == previous.get("file_id")
+                and snapshot.get("scene_id") == previous.get("scene_id")
+                and previous.get("camera_ranges", {}).get("/camera/" + camera)
+                and 0 <= lo - (result[-1][1] - 1) <= CAMERA_MAX_GAP_US
+            ):
                 result[-1][1] = hi
             else:
                 result.append([lo, hi])
         previous = snapshot
     return [[max(start, lo), min(end, hi)] for lo, hi in result if lo < end and hi > start]
+
+
+def merge_coverage(ranges, start, end):
+    coverage = []
+    for lo, hi in sorted(ranges):
+        if coverage and lo <= coverage[-1][1]:
+            coverage[-1][1] = max(coverage[-1][1], hi)
+        else:
+            coverage.append([lo, hi])
+
+    missing, cursor = [], start
+    for lo, hi in coverage:
+        if lo > cursor:
+            missing.append([cursor, lo])
+        cursor = max(cursor, hi)
+    if cursor < end:
+        missing.append([cursor, end])
+    return coverage, missing

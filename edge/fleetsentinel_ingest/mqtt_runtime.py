@@ -1,17 +1,16 @@
-"""Bounded MQTT 5 runtime. Network callbacks never run SQLite or collection logic."""
+import json
 import logging
 import queue
 import random
-import ssl
 import socket
-import json
+import ssl
 
 import paho.mqtt.client as mqtt
 from paho.mqtt.packettypes import PacketTypes
 from paho.mqtt.properties import Properties
 
-from .mqtt_contract import STREAMS, MAX_BYTES, canonical
 from .clips.mqtt import MAX_CONTROL_BYTES
+from .mqtt_contract import MAX_BYTES, STREAMS, canonical
 
 LOG = logging.getLogger(__name__)
 
@@ -22,7 +21,6 @@ class EdgePump:
         self.next_send = {}
 
     def tick(self, now_ms):
-        # One batch per stream per tick: priority without starving history.
         pending = self.store.pending_streams()
         for stream in STREAMS:
             if stream not in pending or now_ms < self.next_send.get(stream, 0):
@@ -37,7 +35,7 @@ class EdgePump:
         if not topic.startswith(prefix):
             return False
         ack = json.loads(payload)
-        if not isinstance(ack, dict) or ack.get("stream") != topic[len(prefix):]:
+        if not isinstance(ack, dict) or ack.get("stream") != topic[len(prefix) :]:
             return False
         if self.store.acknowledge(ack):
             self.next_send.pop(ack["stream"], None)
@@ -51,8 +49,9 @@ class Connection:
         self.messages = queue.Queue(maxsize=512)
         self.subscriptions = subscriptions
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=client_id, protocol=mqtt.MQTTv5)
-        self.client.tls_set(ca_certs=str(ca), certfile=str(cert), keyfile=str(key),
-                            tls_version=ssl.PROTOCOL_TLS_CLIENT)
+        self.client.tls_set(
+            ca_certs=str(ca), certfile=str(cert), keyfile=str(key), tls_version=ssl.PROTOCOL_TLS_CLIENT
+        )
         self.client.max_inflight_messages_set(20)
         self.client.max_queued_messages_set(256)
         self.client.reconnect_delay_set(min_delay=random.randint(1, 3), max_delay=60)
@@ -62,8 +61,6 @@ class Connection:
 
     @staticmethod
     def _socket_open(client, userdata, sock):
-        # Application ACKs and operator replies must not wait behind TCP's
-        # small-packet coalescing, including after reconnecting a TLS socket.
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
     def _connected(self, client, userdata, flags, reason, properties):
@@ -74,9 +71,10 @@ class Connection:
             client.subscribe(topic, qos=1)
 
     def _message(self, client, userdata, message):
-        limit = MAX_CONTROL_BYTES if message.topic.endswith(("/clip/request", "/clip/response")) else MAX_BYTES
+        limit = (
+            MAX_CONTROL_BYTES if message.topic.endswith(("/clip/request", "/clip/response")) else MAX_BYTES
+        )
         if len(message.payload) > limit or message.retain:
-            # Execution commands and storage ACKs must never be retained.
             return
         try:
             self.messages.put_nowait((message.topic, bytes(message.payload)))
@@ -85,12 +83,13 @@ class Connection:
 
     def start(self):
         properties = Properties(PacketTypes.CONNECT)
-        # EMQX 5.8 requires an in-memory session for shared subscriptions.
-        # Vehicles retry unconfirmed batches from SQLite while the bridge resubscribes on connect.
+        # EMQX 5.8 공유 구독은 메모리 세션을 사용한다. 미확인 배치는 차량 DB에서 재전송한다.
         shared = any(topic.startswith("$share/") for topic in self.subscriptions)
         properties.SessionExpiryInterval = 0 if shared else 3600
         properties.MaximumPacketSize = MAX_CONTROL_BYTES + 1024
-        self.client.connect_async(self.host, self.port, keepalive=60, clean_start=shared, properties=properties)
+        self.client.connect_async(
+            self.host, self.port, keepalive=60, clean_start=shared, properties=properties
+        )
         self.client.loop_start()
 
     @property

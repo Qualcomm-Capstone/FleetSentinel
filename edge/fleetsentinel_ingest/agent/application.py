@@ -1,9 +1,7 @@
-"""One vehicle, one SQLite owner. Hosts provide input and drive the clock."""
-
-from contextlib import ExitStack, contextmanager
 import logging
 import queue
 import time
+from contextlib import ExitStack, contextmanager
 from threading import Thread
 
 from ..collection_policy import Collector
@@ -12,13 +10,12 @@ from ..receivers.mcap import RawReplayRuntime
 from ..telemetry_store import TelemetryStore
 from .config import AgentConfig
 from .ownership import exclusive_owner
-from .pipeline import EdgeRuntime, INPUT_LIMIT
+from .pipeline import INPUT_LIMIT, EdgeRuntime
 from .worker import BackgroundWorker
 
 
 def _release_after_exit(workers, storage):
-    # A timed-out worker still owns its store. Keep the lease for embedded
-    # hosts that catch shutdown errors and continue running other vehicles.
+    # 종료가 지연된 작업자가 DB를 사용 중일 수 있어 소유권을 유지한다.
     with storage:
         for worker in workers:
             worker.wait()
@@ -46,7 +43,6 @@ class EdgeAgent:
     @classmethod
     @contextmanager
     def open(cls, config: AgentConfig, *, source_context=None, capture_end_us=None, start=True):
-        """Acquire resources before starting workers. Roll back partial startups."""
         agent = cls(config)
         with ExitStack() as storage:
             try:
@@ -123,11 +119,8 @@ class EdgeAgent:
             retention_us=raw.retention_us,
             incident_max_bytes="auto" if raw.incident_max_bytes is None else raw.incident_max_bytes,
         )
-        # A selective upload policy must never release a legacy continuous backlog.
-        if self.store.db.execute(
-            "SELECT 1 FROM raw_selections s WHERE request_id='continuous' AND pinned=1 "
-            "AND NOT EXISTS(SELECT 1 FROM raw_requests r WHERE r.id=s.request_id) LIMIT 1"
-        ).fetchone():
+
+        if self.raw.has_pending_continuous_uploads():
             raise ValueError("state contains legacy continuous raw uploads; use a new --state-dir")
 
     def _configure_upload(self, raw):
@@ -166,7 +159,6 @@ class EdgeAgent:
         self.collector.live_edge = self.live
 
     def start(self):
-        """Fleet hosts can stagger connection starts after acquiring all stores."""
         if self._closed or self._started:
             raise RuntimeError("edge agent already started or closed")
         if self.config.mqtt:
@@ -191,7 +183,7 @@ class EdgeAgent:
     def tick(self, wall_ms=None, monotonic_ms=None):
         if not self._started:
             raise RuntimeError("edge agent has not started")
-        # A dead worker must not leave a healthy-looking agent behind.
+
         for component in self._workers:
             if not component.alive:
                 raise RuntimeError(f"{type(component).__name__} worker stopped unexpectedly")

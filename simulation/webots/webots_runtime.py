@@ -472,16 +472,7 @@ def run_controller(args):
                 and (capture.finite_min or 0) > 0
                 and (runtime is None or runtime.drained())
             )
-            with store.lock:
-                capture_ids = [
-                    row[0]
-                    for row in store.db.execute(
-                        "SELECT id FROM raw_files WHERE root=? AND state='CLOSED' "
-                        "AND json_extract(metadata,'$.scene_id')=? "
-                        "AND json_extract(metadata,'$.export_request') IS NULL ORDER BY t_start_us,id",
-                        (str(raw.root), scene),
-                    )
-                ]
+            capture_ids = raw.capture_ids(scene)
             result = dict(
                 complete=bool(success),
                 run_id=args.run_id,

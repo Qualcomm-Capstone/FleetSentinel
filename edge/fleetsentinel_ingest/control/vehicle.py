@@ -1,7 +1,5 @@
-"""Vehicle-side command handlers. The collector owns the receipt transaction."""
-
-from dataclasses import asdict
 import json
+from dataclasses import asdict
 
 from ..mqtt_contract import identity
 
@@ -85,7 +83,6 @@ def _export(collector, command, now):
     if command["type"] == "raw_export_request":
         from ..clips.exports import validate_export
 
-        # The snapshot query binds both timestamps before RawExports sees the request.
         validate_export(command)
         return exports.request(command, context=_snapshot(collector, command, now))
     request_id = identity(command["request_id"])
@@ -98,17 +95,13 @@ def _export(collector, command, now):
 
 def _snapshot(collector, command, now):
     store = collector.store
-    episodes = store.db.execute(
-        "SELECT event_us, request_id FROM raw_anomaly_episodes WHERE event_us>=? AND event_us<? ORDER BY event_us",
-        (command["start_us"], command["end_us"]),
-    )
     return {
         "snapshot_time_us": now * 1000,
         "snapshot_scope": "request_time",
         "collection_policy": asdict(collector.policy),
         "replay": json.loads(store.get_meta("scene_replay") or "{}"),
         "raw_diagnostics": collector.raw_store.diagnostics(),
-        "incident_episodes": [dict(event_us=stamp, request_id=request) for stamp, request in episodes],
+        "incident_episodes": store.anomaly_episodes(command["start_us"], command["end_us"]),
         "model_version": None,
         "unavailable": [
             "onboard_model_output",

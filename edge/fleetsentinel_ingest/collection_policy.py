@@ -1,4 +1,4 @@
-"""Collection decisions use receive time; sensor timestamps remain unchanged in telemetry."""
+"""수집 주기는 수신 시각으로 판단하고 원본 타임스탬프는 유지한다."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ from dataclasses import asdict, dataclass, field, replace
 from .control import vehicle
 from .mqtt_contract import canonical, identity
 from .telemetry_codec import encode_perception, encode_signal
-
 
 ANOMALY_POST_US = 20_000_000
 MAX_ANOMALY_US = (2**63 - 1) - ANOMALY_POST_US
@@ -84,7 +83,6 @@ class Policy:
 
     @classmethod
     def from_command(cls, command):
-        """The dispatcher and the vehicle enforce the same policy shape/lifetime."""
         if not isinstance(command.get("policy"), dict):
             raise ValueError("policy must be an object")
         version = command.get("version")
@@ -119,6 +117,24 @@ class Policy:
         )
 
 
+@dataclass(frozen=True)
+class ReportedSample:
+    received_ms: int
+    row: dict
+    interval_ms: int
+
+    def changed(self, row, thresholds) -> bool:
+        if row["values_str"] != self.row["values_str"]:
+            return True
+
+        values = row["values_num"]
+        previous = self.row["values_num"]
+        return any(
+            name in values and abs(values[name] - previous.get(name, 0)) >= threshold
+            for name, threshold in thresholds.items()
+        )
+
+
 class Collector:
     MAX_OBSERVATION_BATCH = 32
 
@@ -127,25 +143,19 @@ class Collector:
         self.raw_store, self.clip_uploader = raw_store, clip_uploader
         self.live_edge = live_edge
         self.raw_exports = None
-        if raw_store is not None:
-            with store.atomic():
-                store.db.execute(
-                    "CREATE TABLE IF NOT EXISTS raw_anomaly_episodes "
-                    "(event_us INTEGER PRIMARY KEY, request_id TEXT NOT NULL)"
-                )
         self.clock = clock or (lambda: int(time.time() * 1000))
+
         saved = store.get_meta("policy")
         self._policy = Policy(**json.loads(saved)) if saved else (policy or Policy())
         if saved is None:
             with store.atomic():
                 store.set_meta("policy", json.dumps(asdict(self._policy)))
+
         self.anomaly_until_ms = int(store.get_meta("anomaly_until_ms") or 0)
-        self.last = {}
+        self.last: dict[str, ReportedSample] = {}
 
     @property
     def policy(self):
-        # Operator policy and incident state have independent lifetimes. Old DBs
-        # without incident metadata retain their saved policy until it expires.
         if self.anomaly_until_ms > self._policy.focus_until_ms:
             return replace(self._policy, focus_until_ms=self.anomaly_until_ms)
         return self._policy
@@ -155,77 +165,62 @@ class Collector:
         event_us = row.get("sensor_time")
         if anomaly and (type(event_us) is not int or not 0 <= event_us <= MAX_ANOMALY_US):
             raise ValueError("anomaly sensor_time must be nonnegative integer microseconds")
+
         payload = encode_signal(row)
-        if not anomaly and self.policy.delivery_mode == "batch":
-            self.store.record_local(
-                payload, now, delivery=(row["channel"], "signal"), sensor_time_us=event_us
-            )
+        if anomaly:
+            self._record_anomaly(payload, event_us, now)
+            return "event"
+
+        channel = row["channel"]
+        policy = self.policy
+        if policy.delivery_mode == "batch":
+            self.store.record_local(payload, now, delivery=(channel, "signal"), sensor_time_us=event_us)
             return None
+
         with self.store.atomic():
             self.store.record_local(payload, now, sensor_time_us=event_us)
-            policy = self.policy
-            anomaly_until = self.anomaly_until_ms
-            if anomaly:
-                anomaly_until = max(anomaly_until, now + policy.anomaly_focus_ms)
-                policy = replace(policy, focus_until_ms=max(policy.focus_until_ms, anomaly_until))
-                self.store.enqueue("event", "signal", payload, now, max(100, policy.focus_ms))
-                # Promotion occurs once per anomaly episode, not once per anomalous sample.
-                if self.anomaly_until_ms <= now:
-                    self.store.defer_history(now - policy.history_ms, now)
-                if self.raw_store is not None:
-                    # Raw incidents use event time independently of receive-time
-                    # focus. Buffered incidents can arrive seconds apart, and a
-                    # replayed older incident must still find its original pin.
-                    # Reuse only the existing clip's forward post-event window;
-                    # an earlier event needs its own pre-event history selection.
-                    episode = self.store.db.execute(
-                        "SELECT request_id FROM raw_anomaly_episodes WHERE event_us>? AND event_us<=? LIMIT 1",
-                        (event_us - ANOMALY_POST_US, event_us),
-                    ).fetchone()
-                    if episode is None:
-                        request_id = f"anomaly-{self.store.boot_id}-{event_us}"
-                        self.raw_store.anomaly(request_id, event_us, now_us=now * 1000)
-                        self.store.db.execute(
-                            "INSERT INTO raw_anomaly_episodes VALUES (?,?)", (event_us, request_id)
-                        )
-                self.store.set_meta("policy", json.dumps(asdict(self._policy)))
-                self.store.set_meta("anomaly_until_ms", str(anomaly_until))
-                result = "event"
-            else:
-                result = None
-            channel = row["channel"]
-            previous = self.last.get(channel)
             interval = policy.interval(now, channel)
-            elapsed = now - previous[0] if previous else interval
-            changed = previous and (
-                row["values_str"] != previous[1]["values_str"]
-                or any(
-                    name in row["values_num"]
-                    and abs(row["values_num"][name] - previous[1]["values_num"].get(name, 0)) >= threshold
-                    for name, threshold in policy.thresholds.items()
-                )
-            )
-            if (
-                policy.delivery_mode == "sampled"
-                and not anomaly
-                and policy.selected(channel, now)
-                and (
-                    elapsed >= interval
-                    or (previous and previous[2] != interval)
-                    or (changed and elapsed >= policy.min_ms)
-                )
-            ):
-                self.store.enqueue("status", "signal", payload, now, max(100, interval))
-                result = "status"
-        # Advance memory only after SQLite commits successfully.
-        self.anomaly_until_ms = anomaly_until
-        if result == "status":
-            self.last[channel] = (now, row, interval)
-        if anomaly:
-            # The event and selected history are already durable. A full history
-            # outbox must not roll back the event or its focus policy.
-            self.store.drain_history()
-        return result
+            if not self._report_due(policy, row, now, interval):
+                return None
+
+            self.store.enqueue("status", "signal", payload, now, max(100, interval))
+
+        self.last[channel] = ReportedSample(now, row, interval)
+        return "status"
+
+    def _report_due(self, policy, row, now, interval) -> bool:
+        channel = row["channel"]
+        if not policy.selected(channel, now):
+            return False
+
+        previous = self.last.get(channel)
+        if previous is None or previous.interval_ms != interval:
+            return True
+
+        elapsed = now - previous.received_ms
+        return elapsed >= interval or (elapsed >= policy.min_ms and previous.changed(row, policy.thresholds))
+
+    def _record_anomaly(self, payload, event_us, now):
+        policy = self.policy
+        until = max(self.anomaly_until_ms, now + policy.anomaly_focus_ms)
+
+        with self.store.atomic():
+            self.store.record_local(payload, now, sensor_time_us=event_us)
+            self.store.enqueue("event", "signal", payload, now, max(100, policy.focus_ms))
+            if self.anomaly_until_ms <= now:
+                self.store.defer_history(now - policy.history_ms, now)
+
+            # 지연 도착한 이벤트도 원래 영상 구간을 찾도록 센서 시각으로 중복을 판별한다.
+            if self.raw_store is not None and not self.store.has_recent_anomaly(event_us, ANOMALY_POST_US):
+                request_id = f"anomaly-{self.store.boot_id}-{event_us}"
+                self.raw_store.anomaly(request_id, event_us, now_us=now * 1000)
+                self.store.save_anomaly(event_us, request_id)
+
+            self.store.set_meta("anomaly_until_ms", str(until))
+
+        # 과거 기록 전송에 실패해도 방금 저장한 이벤트는 유지한다.
+        self.anomaly_until_ms = until
+        self.store.drain_history()
 
     def observe_perception(self, row, *, now_ms=None):
         now = self.clock() if now_ms is None else now_ms
@@ -238,7 +233,6 @@ class Collector:
         )
 
     def journal_observations(self, observations, now_ms):
-        """Store a bounded group of normal batch-mode inputs under one receive time."""
         if self.policy.delivery_mode != "batch" or not 1 <= len(observations) <= self.MAX_OBSERVATION_BATCH:
             raise ValueError("expected a bounded batch of journal observations")
         records = []
@@ -253,20 +247,14 @@ class Collector:
         self.store.record_local_many(records, now_ms)
 
     def observe_batch(self, observations):
-        """Commit already available normal samples together, without a wait timer.
+        """저장 실패 시 이번 묶음의 전송 시점도 함께 되돌린다."""
 
-        A successful return admits the whole batch. The owner retains every input
-        on failure; reporting cursors must roll back along with SQLite rows.
-        Anomalies use observe(anomaly=True) as an independent durable boundary.
-        """
         if not 1 <= len(observations) <= self.MAX_OBSERVATION_BATCH:
             raise ValueError("invalid observation batch size")
         with self.store.lock:
-            if self.store.db.in_transaction:
-                raise RuntimeError("observation batch must own its transaction")
             previous = self.last.copy()
             try:
-                with self.store.atomic():
+                with self.store.atomic(require_outermost=True):
                     for row, received_ms in observations:
                         self.observe(row, now_ms=received_ms)
             except BaseException:
@@ -293,7 +281,6 @@ class Collector:
         return result
 
     def command(self, command):
-        """Commit the command effect and cached receipt before updating the in-memory policy."""
         now = self.clock()
         try:
             command_id = identity(command["command_id"])
@@ -302,29 +289,27 @@ class Collector:
                 raise ValueError("command identity/size mismatch")
         except (ValueError, KeyError, TypeError):
             return {"status": "rejected", "reason": "invalid command"}
+
         result = dict(command_id=command_id, vehicle_id=self.store.vehicle_id, status="applied")
-        updated = None
         with self.store.atomic():
-            prior = self.store.db.execute(
-                "SELECT command,result FROM receipts WHERE id=?", (command_id,)
-            ).fetchone()
-            if prior:
-                return (
-                    json.loads(prior[1])
-                    if prior[0] == wire
-                    else result | {"status": "rejected", "reason": "id reused"}
-                )
+            prior = self.store.command_receipt(command_id)
+            if prior is not None:
+                original, receipt = prior
+                if original != wire:
+                    return result | {"status": "rejected", "reason": "id reused"}
+                return receipt
+
             try:
                 updated = self._apply_command(command, now, result)
             except (KeyError, TypeError, ValueError, OverflowError) as exc:
                 result.update(status="rejected", reason=str(exc))
                 updated = None
-            self.store.db.execute(
-                "INSERT INTO receipts VALUES (?,?,?)", (command_id, wire, canonical(result))
-            )
+
+            self.store.save_receipt(command_id, wire, result)
+
         if updated:
             self._policy = updated
-            self.last.clear()  # Next available samples announce the new cadence immediately.
+            self.last.clear()
         return result
 
     def _apply_command(self, command, now, result):

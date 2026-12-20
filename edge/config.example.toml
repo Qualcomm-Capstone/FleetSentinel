@@ -2,7 +2,7 @@
 vehicle = "vehicle-1"
 database = "state/edge.sqlite"
 offline = true
-# For a long-running service, set a FIFO and use an absolute database path.
+# 상시 실행 시 FIFO와 DB 절대 경로를 지정한다.
 # fifo = "/run/fleetsentinel-agent/signals.fifo"
 
 [policy]
@@ -10,7 +10,7 @@ delivery_mode = "batch"
 channels = ["ego_pose", "fleet_status"]
 normal_ms = 500
 
-# Remove offline = true before enabling MQTT.
+# MQTT를 사용하려면 offline = true를 지운다.
 # [mqtt]
 # host = "mqtt.example.org"
 # port = 8883

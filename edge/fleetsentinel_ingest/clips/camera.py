@@ -1,15 +1,12 @@
-"""Lossless, independent BGRA records; no image encoder in sensor acquisition.
-
-Header: FSB1 + width/height (u32 little endian), followed by an LZ4 block.
-Each message is independently decodable for arbitrary MCAP time-range exports.
-"""
-from dataclasses import dataclass
 import struct
+from dataclasses import dataclass
+
 import lz4.block
 from PIL import Image
 
 ENCODING = "application/x-fleetsentinel-bgra-lz4"
 MAX_PIXELS = 4096 * 4096
+
 
 @dataclass(frozen=True)
 class RawCameraFrame:
@@ -30,7 +27,8 @@ class RawCameraFrame:
 
     def pack(self):
         return struct.pack("<4sII", b"FSB1", self.width, self.height) + lz4.block.compress(
-            self.bgra, store_size=False)
+            self.bgra, store_size=False
+        )
 
 
 def unpack(data):

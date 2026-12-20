@@ -1,7 +1,3 @@
-"""POSIX host for a single agent. Embedded simulators supply their own clock."""
-
-from contextlib import contextmanager, closing
-from pathlib import Path
 import json
 import logging
 import os
@@ -9,6 +5,8 @@ import signal
 import sqlite3
 import tempfile
 import time
+from contextlib import closing, contextmanager
+from pathlib import Path
 
 from ..receivers.jsonl import JsonLines
 from .application import EdgeAgent
@@ -34,8 +32,6 @@ def stop_signals():
 
 
 class StatusReporter:
-    """Reporting is best effort, even when the state volume fills up."""
-
     def __init__(self, path):
         self.path = path
         self.next_report = 0
@@ -67,7 +63,7 @@ class StatusReporter:
             blocked=runtime.blocked,
             unadmitted=runtime.unadmitted,
             rejected=receiver.rejected,
-            # A worker whose shutdown timed out may still hold the store lock.
+            # 종료되지 않은 작업자가 아직 DB 잠금을 쥐고 있을 수 있다.
             pending_ack=None if state == "failed" else agent.store.pending(),
             scheduled=None if state == "failed" else agent.store.scheduled(),
             policy_version=agent.collector.policy.version,

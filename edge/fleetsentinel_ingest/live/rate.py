@@ -1,16 +1,10 @@
-"""Conservative publisher rate fallback for relays without REMB feedback.
+"""RTCP 손실률과 지연으로 송신률을 조절하고 혼잡이 지속되는지 확인한다."""
 
-Consume fresh RTCP receiver reports exposed by aiortc. This is bounded
-loss/delay-based AIMD, not a claim of implementing Google's TWCC controller.
-No original bytes, upload rates or operator camera priorities are changed.
-"""
-from collections import deque
 import math
+from collections import deque
 
 
 class PeerPressure:
-    """Verify persistent congestion using the existing video, without padding."""
-
     def __init__(self):
         self.cuts = deque(maxlen=8)
         self.last_feedback = None
@@ -23,8 +17,9 @@ class PeerPressure:
         self.cooldown = 0
 
     def observe(self, now, rate, previous, proposal, ceiling):
-        if (rate.reason == "feedback_missing" or
-                (self.last_feedback is not None and now - self.last_feedback > 3)):
+        if rate.reason == "feedback_missing" or (
+            self.last_feedback is not None and now - self.last_feedback > 3
+        ):
             self.cuts.clear()
             self.probe = self.confirmed = None
         if not rate.feedback_received:
@@ -37,19 +32,24 @@ class PeerPressure:
             if rate.rtt is not None and (baseline is None or rate.rtt < baseline):
                 baseline = rate.rtt
                 self.probe = (started, severity, baseline)
-            # Ignore queued feedback from before the probe and decaying RTT.
+            # 확인 시작 전에 쌓인 피드백과 이전 지연의 영향을 제외한다.
             if now - started > 3:
                 self.probe = None
-            elif now - started >= .5 and rate.congested and (
-                    rate.reason == "packet_loss" or
-                    (rate.rtt is not None and baseline is not None and rate.rtt > baseline + .04)):
+            elif (
+                now - started >= 0.5
+                and rate.congested
+                and (
+                    rate.reason == "packet_loss"
+                    or (rate.rtt is not None and baseline is not None and rate.rtt > baseline + 0.04)
+                )
+            ):
                 self.confirmed = (now, severity)
                 self.probe = None
             return
         if now < self.cooldown:
             return
         self.reduced_rate = proposal
-        if self.ratio >= .7:
+        if self.ratio >= 0.7:
             self.cuts.clear()
         elif rate.congested:
             if not self.cuts or now - self.cuts[-1][0] > 5:
@@ -58,10 +58,9 @@ class PeerPressure:
             self.cuts.append((now, rate.severe))
 
     def ready(self, now):
-        if (len(self.cuts) < 2 or now - self.last_feedback > 2
-                or now - self.cuts[-1][0] > 5):
+        if len(self.cuts) < 2 or now - self.last_feedback > 2 or now - self.cuts[-1][0] > 5:
             return None
-        if self.ratio < .4 and any(severe and now - ts >= 2 for ts, severe in self.cuts):
+        if self.ratio < 0.4 and any(severe and now - ts >= 2 for ts, severe in self.cuts):
             return "severe"
         if now - self.cuts[0][0] >= 5:
             return "normal"
@@ -91,18 +90,28 @@ class UplinkRate:
         self.reason = "awaiting_feedback"
         self.feedback_received = self.congested = self.severe = False
 
-    def update(self, now, bitrate, ceiling, *, report=None, loss=None, rtt=None, nack_loss=0,
-               packets_lost=None, packets_received=None):
+    def update(
+        self,
+        now,
+        bitrate,
+        ceiling,
+        *,
+        report=None,
+        loss=None,
+        rtt=None,
+        nack_loss=0,
+        packets_lost=None,
+        packets_received=None,
+    ):
         target = max(100_000, min(ceiling, bitrate))
         fresh = report is not None and report != self.last_report
         valid_report = fresh and loss is not None and math.isfinite(loss) and 0 <= loss <= 1
-        self.feedback_received = valid_report or nack_loss >= .03
+        self.feedback_received = valid_report or nack_loss >= 0.03
         self.congested = self.severe = False
         if self.feedback_received:
             if valid_report:
                 self.last_report = report
-                # fractionLost describes only the last RTCP report. Several
-                # reports can arrive between our one-second samples.
+                # 한 번의 측정 사이에 여러 RTCP 보고가 올 수 있어 마지막 손실률만 쓰지 않는다.
                 if packets_lost is not None and packets_received is not None:
                     total = packets_received + packets_lost
                     if self.packet_counts:
@@ -119,14 +128,14 @@ class UplinkRate:
             else:
                 rtt = None
             self.rtt = rtt
-            delayed = rtt is not None and rtt > max(.2, self.baseline_rtt + .12)
-            if loss >= .03 or delayed:
+            delayed = rtt is not None and rtt > max(0.2, self.baseline_rtt + 0.12)
+            if loss >= 0.03 or delayed:
                 self.congested = True
-                self.severe = loss >= .15 or (delayed and rtt >= .5)
-                target = target * (5 if loss >= .15 else 7) // 10
-                self.reason = "packet_loss" if loss >= .03 else "queue_delay"
+                self.severe = loss >= 0.15 or (delayed and rtt >= 0.5)
+                target = target * (5 if loss >= 0.15 else 7) // 10
+                self.reason = "packet_loss" if loss >= 0.03 else "queue_delay"
                 self.last_cut, self.clean = now, 0
-            elif loss < .01:
+            elif loss < 0.01:
                 self.clean += 1
                 self.reason = "stable"
                 if self.clean >= 3 and now - self.last_cut >= 5:

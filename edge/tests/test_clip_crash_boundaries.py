@@ -39,14 +39,14 @@ def test_restart_at_upload_commit_boundaries_preserves_file_and_reference_identi
             worker.step()
             transport.fail = None
         elif boundary == "put_before_local_commit":
-            original_save = worker._save
+            original_save = worker.uploads.save
 
             def fail_part_commit(file_id, local):
-                if local["parts"]:
+                if local.parts:
                     raise sqlite3.OperationalError("disk unavailable after PUT")
                 original_save(file_id, local)
 
-            worker._save = fail_part_commit
+            worker.uploads.save = fail_part_commit
             with pytest.raises(sqlite3.OperationalError):
                 worker.step()
         else:

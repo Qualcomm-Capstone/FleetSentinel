@@ -63,6 +63,48 @@ def test_video_export_uses_fsynced_open_prefix_and_preserves_exact_bytes(tmp_pat
         recorder.close()
 
 
+def test_upgrade_reads_only_the_original_recording_prefix_without_a_write_lock(tmp_path, monkeypatch):
+    with TelemetryStore(tmp_path / "edge.sqlite", "v1") as store:
+        raw = RawStore(store, tmp_path / "raw", clock_us=lambda: 1000)
+        recorder = RawRecorder(raw)
+        recorder.append(100, "/camera/CAM_FRONT", b"first")
+        RawExports(raw).request(request())
+        recorder.append(200, "/camera/CAM_FRONT", b"later")
+        recorder.close()
+
+        with store.atomic():
+            store.db.execute("UPDATE raw_export_inputs SET metadata = json_remove(metadata, '$.camera_ranges')")
+
+        original_open = raw.open_snapshot
+        opened = []
+
+        def open_snapshot(file_id):
+            assert not store.db.in_transaction
+            opened.append(file_id)
+            return original_open(file_id)
+
+        monkeypatch.setattr(raw, "open_snapshot", open_snapshot)
+        exports = RawExports(raw)
+        assert exports.status("save-1")["coverage"] == [[100, 101]]
+
+        RawExports(raw)
+        assert len(opened) == 1
+        assert exports.step()
+        assert messages(raw.pending_files()) == [(100, "/camera/CAM_FRONT", b"first")]
+
+
+@pytest.mark.parametrize("state", ["READY", "FAILED"])
+def test_export_without_an_output_receipt_keeps_drain_pending(tmp_path, state):
+    with TelemetryStore(tmp_path / "edge.sqlite", "v1") as store:
+        raw = RawStore(store, tmp_path / "raw", clock_us=lambda: 1000)
+        exports = RawExports(raw)
+        exports.request(request())
+        with store.atomic():
+            store.db.execute("UPDATE raw_exports SET state = ?", (state,))
+
+        assert exports.pending()
+
+
 def test_export_input_pin_survives_retention_and_derived_file_is_not_reselected(tmp_path):
     clock = [1000]
     with TelemetryStore(tmp_path / "edge.sqlite", "v1") as store:

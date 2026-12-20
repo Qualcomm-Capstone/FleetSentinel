@@ -1,4 +1,5 @@
-"""Versioned, bounded MQTT upload contract. PUBACK is not a storage receipt."""
+"""브로커의 PUBACK과 서버의 저장 완료 응답을 구분한다."""
+
 from __future__ import annotations
 
 import hashlib
@@ -100,7 +101,7 @@ class Batch:
         body_start = len(PROTOBUF_MAGIC) + 32
         if len(data) <= body_start:
             raise ValueError("truncated Protobuf batch")
-        digest, body = data[len(PROTOBUF_MAGIC):body_start], data[body_start:]
+        digest, body = data[len(PROTOBUF_MAGIC) : body_start], data[body_start:]
         if hashlib.sha256(PROTOBUF_MAGIC + body).digest() != digest:
             raise ValueError("digest mismatch")
         value = ingest_pb2.MqttTelemetryBatch.FromString(body)
@@ -111,8 +112,7 @@ class Batch:
                 raise ValueError("missing telemetry body")
             records.append(Record(item.seq, kind, local_bytes(getattr(item, kind)), item.report_interval_ms))
         cls._validate(value.vehicle_id, value.boot_id, value.stream, records)
-        # Protobuf does not guarantee identical wire order across implementations.
-        # Hash and retransmit the received bytes without reserializing them.
+        # Protobuf 필드 순서가 바뀔 수 있어 재직렬화하지 않고 받은 바이트로 해시를 계산한다.
         batch = cls(value.vehicle_id, value.boot_id, value.stream, tuple(records), digest.hex(), body)
         if batch.topic() != topic:
             raise ValueError("topic identity mismatch")
@@ -120,6 +120,12 @@ class Batch:
 
 
 def ack_for(batch):
-    return dict(version=1, vehicle_id=batch.vehicle_id, boot_id=batch.boot_id,
-                stream=batch.stream, batch_id=batch.batch_id,
-                first_seq=batch.records[0].seq, last_seq=batch.records[-1].seq)
+    return dict(
+        version=1,
+        vehicle_id=batch.vehicle_id,
+        boot_id=batch.boot_id,
+        stream=batch.stream,
+        batch_id=batch.batch_id,
+        first_seq=batch.records[0].seq,
+        last_seq=batch.records[-1].seq,
+    )

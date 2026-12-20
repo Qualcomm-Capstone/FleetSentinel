@@ -1,8 +1,6 @@
-"""Encode shared telemetry for transport and durable local storage."""
-
 from .proto import ingest_pb2
 
-# Only local SQLite/WAL records carry this format marker.
+# 로컬 저장 형식만 구분하며 전송 데이터에는 붙이지 않는다.
 LOCAL_PROTOBUF_PREFIX = b"\xff\x00FSP\x01"
 MESSAGE_TYPES = {"signal": ingest_pb2.VehicleSignal, "perception": ingest_pb2.PerceptionObject}
 
@@ -14,7 +12,7 @@ def is_protobuf(payload):
 def protobuf_bytes(payload):
     if not is_protobuf(payload):
         raise ValueError("expected a local Protobuf record")
-    return payload[len(LOCAL_PROTOBUF_PREFIX):]
+    return payload[len(LOCAL_PROTOBUF_PREFIX) :]
 
 
 def local_bytes(message):
@@ -23,9 +21,12 @@ def local_bytes(message):
 
 def encode_signal(row):
     message = ingest_pb2.VehicleSignal(
-        scene_id=row["scene_id"], channel=row["channel"],
-        sensor_time=row["sensor_time"], log_time=row["log_time"],
-        values_num=row["values_num"], values_str=row["values_str"],
+        scene_id=row["scene_id"],
+        channel=row["channel"],
+        sensor_time=row["sensor_time"],
+        log_time=row["log_time"],
+        values_num=row["values_num"],
+        values_str=row["values_str"],
     )
     for name, vector in row["values_vec"].items():
         message.values_vec[name].values.extend(vector)
@@ -47,13 +48,19 @@ def decode_protobuf(kind, payload):
     message = MESSAGE_TYPES[kind].FromString(payload)
     if kind == "signal":
         return {
-            "scene_id": message.scene_id, "channel": message.channel,
-            "sensor_time": message.sensor_time, "log_time": message.log_time,
-            "values_num": dict(message.values_num), "values_str": dict(message.values_str),
+            "scene_id": message.scene_id,
+            "channel": message.channel,
+            "sensor_time": message.sensor_time,
+            "log_time": message.log_time,
+            "values_num": dict(message.values_num),
+            "values_str": dict(message.values_str),
             "values_vec": {key: list(value.values) for key, value in message.values_vec.items()},
         }
     return {
-        field.name: (None if field.name == "attribute" and not message.HasField("attribute")
-                     else getattr(message, field.name))
+        field.name: (
+            None
+            if field.name == "attribute" and not message.HasField("attribute")
+            else getattr(message, field.name)
+        )
         for field in message.DESCRIPTOR.fields
     }

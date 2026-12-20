@@ -1,10 +1,10 @@
-"""Run one FleetSentinel vehicle agent from a TOML configuration."""
+"""TOML 설정으로 차량 에이전트를 실행합니다."""
 
 import argparse
 import json
 import logging
-from pathlib import Path
 import sqlite3
+from pathlib import Path
 
 from .service import read_status, serve
 from .settings import load_settings

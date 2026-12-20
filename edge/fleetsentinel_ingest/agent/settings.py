@@ -1,8 +1,7 @@
-"""Parse the standalone host's TOML without starting workers or opening state."""
-
+import ssl
 from dataclasses import dataclass, fields
 from pathlib import Path
-import ssl
+
 import tomllib
 
 from ..collection_policy import Policy
@@ -142,5 +141,5 @@ def _live(opts, mqtt, raw, validate_files):
         from ..live.media import validate_endpoints
 
         validate_endpoints(live.media_url, live.signaling_url)
-        from ..live.codec import PreviewLayer  # noqa: F401 - check optional live dependencies
+        from ..live.codec import PreviewLayer  # noqa: F401
     return live

@@ -1,8 +1,8 @@
-"""Cooperative telemetry admission, scheduling, MQTT commands and receipts."""
+"""저장 공간이 부족해 수집을 멈춰도 명령과 수신 확인은 계속 처리한다."""
 
-from collections import deque
 import logging
 import queue
+from collections import deque
 
 from ..mqtt_runtime import EdgePump, edge_receive
 from ..telemetry_store import CapacityError, StorageFullError
@@ -13,13 +13,6 @@ INPUT_LIMIT = 128
 
 
 class EdgeRuntime:
-    """Keep transport/commands alive while bounded sensor admission is paused.
-
-    Uncommitted inputs stay in memory and the bounded input queue backpressures
-    stdin. Only successful SQLite admission is durable; upstream adapters must
-    retain unaccepted input if they need recovery across process termination.
-    """
-
     def __init__(self, collector, connection, samples):
         self.collector, self.connection, self.samples = collector, connection, samples
         self.store = collector.store
@@ -52,7 +45,7 @@ class EdgeRuntime:
         try:
             self.connection.drain(lambda t, p: edge_receive(self.collector, self.pump, self.connection, t, p))
         except ConnectionError:
-            pass  # Report publishing may fail; the command receipt is durable.
+            pass
         except StorageFullError as exc:
             LOG.warning("Command/ACK storage paused: %s; sender must retry", exc)
 
@@ -81,7 +74,7 @@ class EdgeRuntime:
                 self._send(monotonic_ms)
 
     def _take_batch(self, now_ms, remaining):
-        # The only possible anomaly is the last entry. Never read ahead of it.
+        # 이상 이벤트 뒤의 샘플은 해당 이벤트를 저장한 다음에 읽는다.
         for _ in range(min(self.collector.MAX_OBSERVATION_BATCH, remaining)):
             try:
                 item = self.samples.get_nowait()
@@ -106,7 +99,7 @@ class EdgeRuntime:
             self.collector.observe_batch(batch)
             return len(batch)
         except CapacityError:
-            # A whole batch may not fit while its first sample does.
+            # 묶음 전체가 들어가지 않으면 첫 샘플부터 다시 시도한다.
             if len(batch) == 1:
                 raise
             self.collector.observe_batch(batch[:1])
@@ -132,12 +125,11 @@ class EdgeRuntime:
 
     def _send(self, now_ms):
         if not getattr(self.connection, "online", True):
-            # The outbox is durable. Retry immediately when the link returns.
             self.pump.next_send.clear()
             return
         try:
             self.pump.tick(now_ms)
         except ConnectionError:
-            pass  # Disconnection must not prevent local collection or admission retries.
+            pass
         except StorageFullError as exc:
             LOG.warning("Upload batch storage paused: %s; existing data retained", exc)

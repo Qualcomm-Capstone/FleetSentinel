@@ -1,5 +1,3 @@
-"""Thread ownership shared by media, export, upload and capture workers."""
-
 from abc import ABC, abstractmethod
 from threading import Event, Thread
 
@@ -13,7 +11,7 @@ class BackgroundWorker(ABC):
 
     @abstractmethod
     def _work(self) -> None:
-        """Return only after stop_event is set or a fatal failure occurs."""
+        """중지 요청이나 복구할 수 없는 오류가 있을 때만 종료한다."""
 
     @property
     def alive(self):

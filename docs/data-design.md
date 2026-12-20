@@ -497,7 +497,7 @@ MQTT는 작업 제어와 메타데이터 교환에, HTTPS multipart는 파일 �
 SQLite에 저장한 뒤 파일의 pin을 해제한다. `part_urls`는 현재 `upload_id`를 반환한다.
 오래된 세대의 `complete`가 409로 돌아오면 차량은 새 세대를 조회하고 ETag를 비운 뒤 파트를 다시 전송한다.
 [서버 작업과 outbox](../backend/service-clip-upload/src/main/resources/db/migration/V1__clip_upload_jobs.sql) ·
-[차량 업로드 상태](../edge/fleetsentinel_ingest/clips/upload.py)
+[차량 업로드 상태](../edge/fleetsentinel_ingest/clips/upload_store.py)
 
 요청 시간 범위는 `[start_us, end_us)`다. 요청 여러 건이 한 파일을 공유할 수 있고,
 한 요청이 여러 회전 파일에 걸칠 수 있다. 조회 결과의 `coverage`는 요청 시각 범위와 확보 파일
@@ -624,7 +624,7 @@ Flink 값 검사 실패는 `BUSINESS_RULE_FAILURE`로 기록한다. mini 조향�
 
 SQLite는 WAL 모드와 트랜잭션으로 수용·순번·ACK 기록을 처리한다. outbox가 가득 차면
 새 입력의 수용을 대기시키고 ACK로 공간이 생긴 뒤 재시도한다. 수용 전에 메모리에 대기 중인
-데이터의 재공급은 원천 어댑터의 역할이다. [차량 SQLite 스키마](../edge/fleetsentinel_ingest/telemetry_store.py)
+데이터의 재공급은 원천 어댑터의 역할이다. [차량 SQLite 스키마](../edge/fleetsentinel_ingest/schema.sql)
 
 일반 `mqtt_ingest.py edge`의 원본 spool 기본값은 1시간·128 GiB다. `replay_nuscenes.py`와
 `webots_ingest.py` 데모의 기본 용량은 2 GiB다. 사건 예산은 기본적으로 원본 용량의 절반이며

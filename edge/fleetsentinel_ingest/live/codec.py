@@ -1,24 +1,17 @@
-"""Pinned aiortc adapter for shared H.264 access units and per-peer recovery.
+"""aiortc 1.14의 비공개 송신기 API에 의존하므로 버전 변경 시 인코딩 경로를 확인한다."""
 
-aiortc 1.14 has no public per-sender encoder factory. Keep its private assignment
-in this single version-checked adapter and test the encoded bitstream on upgrades.
-Keep PLI/REMB on the individual sender even when it consumes pre-encoded packets.
-"""
-import av
-from fractions import Fraction
-import aiortc
 import time
+from fractions import Fraction
+
+import aiortc
+import av
 from aiortc.codecs.h264 import H264Encoder
 from aiortc.rtp import RTP_HISTORY_SIZE
 
 
 class LiveRecoveryBudget:
-    """Bound NACK recovery so old packets cannot crowd out the next keyframe.
+    """오래된 패킷 재전송이 다음 키프레임을 밀어내지 않도록 재전송량을 제한한다."""
 
-    A packet gets one retry within 300 ms of the newest sent video timestamp.
-    Recovery has a separate 20% bitrate allowance and at most two packets of
-    burst credit. Dropped preview recovery never deletes the durable original.
-    """
     def __init__(self, clock=time.monotonic):
         self.clock = clock
         self.updated = clock()
@@ -38,7 +31,7 @@ class LiveRecoveryBudget:
             self.nacked += 1
             if len(self.requested) > RTP_HISTORY_SIZE:
                 del self.requested[next(iter(self.requested))]
-        age = (newest_timestamp - packet.timestamp) & 0xffffffff
+        age = (newest_timestamp - packet.timestamp) & 0xFFFFFFFF
         cost = len(packet.payload) + 80
         if age > 27_000 or key in self.retried or cost > self.credit:
             self.skipped += 1
@@ -72,9 +65,8 @@ class LiveH264Encoder(H264Encoder):
         return self.pack(self.encode_packet(frame, force_keyframe))
 
     def encode_packet(self, frame, force_keyframe=False):
-        """Build one Annex B access unit. Each sender packetizes it separately."""
         seconds = float(frame.pts * frame.time_base)
-        force_keyframe = force_keyframe or self.last_key_pts is None or seconds - self.last_key_pts >= .5
+        force_keyframe = force_keyframe or self.last_key_pts is None or seconds - self.last_key_pts >= 0.5
         if force_keyframe:
             self.last_key_pts = seconds
         started = time.perf_counter()
@@ -90,14 +82,12 @@ class LiveH264Encoder(H264Encoder):
 
 
 class VideoToolboxH264Encoder(LiveH264Encoder):
-    """Vehicle adapter: require hardware, synchronous low delay, no B frames.
-
-    aiortc assigns the input timestamp to returned payloads. Therefore delayed
-    or reordered packets must fail instead of silently receiving a wrong RTP PTS.
-    """
     def _encode_frame(self, frame, force_keyframe):
-        if self.codec and (self.codec.width != frame.width or self.codec.height != frame.height
-                           or abs(self.target_bitrate - self.codec.bit_rate) / self.codec.bit_rate > .1):
+        if self.codec and (
+            self.codec.width != frame.width
+            or self.codec.height != frame.height
+            or abs(self.target_bitrate - self.codec.bit_rate) / self.codec.bit_rate > 0.1
+        ):
             self.codec = None
         if self.codec is None:
             codec = av.CodecContext.create("h264_videotoolbox", "w")
@@ -124,7 +114,6 @@ class VideoToolboxH264Encoder(LiveH264Encoder):
 
 
 class PreviewLayer:
-    """One codec and one most recent picture per camera and active quality."""
     def __init__(self, backend, low):
         if backend not in ("software", "videotoolbox"):
             raise ValueError("unknown vehicle encoder backend")
@@ -170,7 +159,8 @@ class PreviewTrack(aiortc.VideoStreamTrack):
 
 
 class PeerPacketizer(H264Encoder):
-    """aiortc invokes pack() for av.Packet, bypassing its raw-frame PLI path."""
+    """미리 인코딩한 패킷은 aiortc의 프레임 처리 경로를 거치지 않아 PLI를 별도로 처리한다."""
+
     def __init__(self, track):
         super().__init__()
         self.track = track
@@ -199,8 +189,10 @@ def install_packetizer(sender, track):
 
     async def bounded_retransmit(sequence_number):
         packet = sender._RTCRtpSender__rtp_history.get(sequence_number % RTP_HISTORY_SIZE)
-        if packet and packet.sequence_number == sequence_number and recovery.allow(
-            packet, sender._RTCRtpSender__rtp_timestamp, track.target_bitrate
+        if (
+            packet
+            and packet.sequence_number == sequence_number
+            and recovery.allow(packet, sender._RTCRtpSender__rtp_timestamp, track.target_bitrate)
         ):
             await retransmit(sequence_number)
 

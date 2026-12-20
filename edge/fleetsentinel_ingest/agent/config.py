@@ -1,5 +1,3 @@
-"""Typed per-vehicle component settings shared by the service and embedded hosts."""
-
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -41,7 +39,7 @@ class RawSettings:
     rate_bytes: int | None = None
     legacy_wal: Path | None = None
     retry_failed: bool = False
-    # None means the host owns capture. An empty tuple enables retention only.
+    # None이면 호스트가 직접 녹화하고 빈 튜플이면 보존 정책만 적용한다.
     sources: tuple[Path, ...] | None = None
 
 
