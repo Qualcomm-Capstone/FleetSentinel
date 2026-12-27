@@ -92,7 +92,7 @@ Kafka에 저장된 직후 연결이 끊겨 마지막 확인이 사라지면 차�
 | 차량 → 관제 | `reported` | 명령 적용 결과 |
 | 차량 ↔ 클립 서비스 | `clip/request`, `clip/response` | 업로드 작업 생성, 전송 URL, 완료 확인 |
 
-[메시지 계약](fleetsentinel_ingest/mqtt_contract.py) · [서버 저장 확인](../backend/service-telemetry-ingestion/src/main/java/io/fleetsentinel/ingestion/BatchDelivery.java) · [전체 데이터 설계](../docs/data-design.md)
+[메시지 계약](fleetsentinel_ingest/mqtt_contract.py) · [서버 저장 확인](../backend/service-telemetry-ingestion/src/main/java/io/fleetsentinel/ingestion/application/TelemetryIngestionService.java) · [전체 데이터 설계](../docs/data-design.md)
 
 </details>
 
@@ -126,7 +126,7 @@ flowchart TB
 
 차량이 MediaMTX에 영상을 보내는 구간을 **WHIP**, 브라우저가 MediaMTX에서 영상을 받는 구간을 **WHEP**라고 표시했습니다. 전환 중에는 기존 연결도 잠시 유지합니다. 각 브라우저가 새 경로에서 첫 프레임을 받았다고 알리면 해당 브라우저의 기존 연결을 정리합니다. 이 구간에는 차량 송신량이 일시적으로 늘 수 있습니다.
 
-[경로 선택 조건](../simulation/control/sessions.py) · [혼잡 판단](fleetsentinel_ingest/live/rate.py) · [라이브 데모 실행](../README.md)
+[경로 선택 조건](../backend/module-live-control/src/main/java/io/fleetsentinel/api/live/application/LiveSessions.java) · [혼잡 판단](fleetsentinel_ingest/live/rate.py) · [라이브 데모 실행](../README.md)
 
 ## 재시작 후 신호 복구 범위
 
@@ -258,8 +258,8 @@ SQLite 본체 한도 외에 WAL과 MCAP 파일을 위한 공간도 필요합니�
 <summary>선택 기능 · MCAP 재생과 WebRTC 라이브 송출</summary>
 
 - **MCAP 재생**은 [예제 설정](config.example.toml)의 `[raw]`에서 지정합니다. `sources`에는 관리 디렉터리 `root` 밖의 파일을 넣습니다. 재시작하면 입력 파일을 처음부터 재생합니다. 미전송 신호를 이어 보내는 SQLite 복구와 동작이 다릅니다.
-- **라이브 송출**은 저장소 루트에서 `sudo /opt/fleetsentinel/bin/python -m pip install './edge[live]'`로 설치합니다. 독립 실행 시 MQTT, 카메라가 담긴 MCAP, `live.media_url`이 필요합니다. P2P를 사용하려면 차량의 `live.signaling_url`과 관제 서비스의 시그널링을 함께 설정합니다.
-- **기존 gRPC 업로드에서 이전**할 때는 `raw.legacy_wal`에 이전 경로를 지정해 미완료 업로드가 있는지 확인합니다.
+- **라이브 송출**은 저장소 루트에서 `sudo /opt/fleetsentinel/bin/python -m pip install './edge[live]'`로 설치합니다. 독립 실행 시 MQTT, 카메라가 담긴 MCAP, `live.media_url`이 필요합니다. P2P를 사용하려면 관제 API에 `LIVE_DIRECT=true`를 설정하고 차량의 `live.signaling_url`에 같은 API 주소를 지정합니다.
+- **기존 WAL 기반 업로드에서 이전**할 때는 `raw.legacy_wal`에 이전 경로를 지정해 미완료 업로드가 있는지 확인합니다.
 
 </details>
 

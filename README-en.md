@@ -27,7 +27,35 @@ After an unexpected stop, for example, the operator can review speed and steerin
 
 ## System Architecture
 
-[![FleetSentinel vehicle ingestion over MQTT, Kafka and Flink storage and alerting, MCAP uploads, and live WebRTC video](docs/fleetsentinel-architecture.png)](docs/fleetsentinel-architecture.png)
+Two Spring Boot applications run independently. Ingestion load depends on fleet size and reporting frequency. Vehicles can still receive Kafka storage acknowledgments during API restarts.
+
+The `service-api` build packages the three Gradle modules inside the dashed boundary into one executable Spring Boot JAR. Each domain module compiles independently of the other two. The live control module handles WebRTC signaling in its [`live.signaling` package](backend/module-live-control/src/main/java/io/fleetsentinel/api/live/signaling/).
+
+```mermaid
+flowchart LR
+    Edge["Edge Agent"] <--> Broker["EMQX"]
+    Broker <-->|Telemetry / ACK| Ingest["service-telemetry-ingestion"]
+    Ingest --> Kafka --> Flink --> CH["ClickHouse"]
+    Flink -->|Alerts| Kafka
+    subgraph API["service-api · Spring Boot"]
+        Query["Queries / Alerts"]
+        Live["Live Control<br/>WebRTC Signaling"]
+        Clip["Clip Upload"]
+    end
+    style API stroke-dasharray: 6 4
+    Query --> CH
+    Kafka -->|Alerts| Query
+    UI["Console"] <-->|HTTP / SSE| Query
+    UI <--> Live
+    Edge <-->|SDP| Live
+    Broker <-->|Commands / Status| Live
+    Broker <-->|Upload control| Clip
+    Clip --> PG["PostgreSQL"]
+    Live --> PG
+    Edge -->|Presigned HTTPS PUT| Storage["MinIO / S3"]
+    Storage -->|Verify| Clip
+    Clip -->|SegmentRef| Kafka
+```
 
 ### Tech Stack
 
@@ -47,7 +75,7 @@ After an unexpected stop, for example, the operator can review speed and steerin
 - **Independent storage and alerting**<br>
   Two Flink jobs consume `telemetry.records` independently. If ClickHouse writes slow down, the alert job can still evaluate vehicle state. The Spring API streams events from `fleet.alerts` to the console over SSE.
 - **Selective uploads**<br>
-  A vehicle-side trigger preserves MCAP files that overlap the interval from 10 seconds before the event to 20 seconds after it. Operators can also request a specific interval. The vehicle uploads files directly to MinIO. The clip gateway verifies them and publishes their references to Kafka.
+  A vehicle-side trigger preserves MCAP files that overlap the interval from 10 seconds before the event to 20 seconds after it. Operators can also request a specific interval. The vehicle uploads files directly to MinIO. Two dedicated API workers verify the file size and SHA-256 before publishing their references to Kafka.
 
 [System design](docs/sdd.md) · [Data design](docs/data-design.md) · [Protobuf definitions](contracts/proto/ingest.proto)
 
@@ -58,13 +86,17 @@ After an unexpected stop, for example, the operator can review speed and steerin
 | [edge](edge/README.md) | Standalone vehicle agent, MQTT delivery, clip uploads and live video |
 | [simulation](simulation/) | Webots simulation, nuScenes replay, and fleet commands |
 | [edge/tests](edge/tests/) · [simulation/tests](simulation/tests/) | Edge unit tests and MQTT, WebRTC, and Webots integration tests |
-| [service-signaling](backend/service-signaling/) | SDP and ICE candidate exchange between vehicles and browsers |
 | [service-telemetry-ingestion](backend/service-telemetry-ingestion/) | MQTT batch validation, Kafka publishing and storage acknowledgments |
-| [service-clip-upload](backend/service-clip-upload/) | Clip uploads, PostgreSQL job tracking, and legacy gRPC ingestion |
 | [flink-pipeline](flink-pipeline/) | Validation, deduplication, coordinate transforms, ClickHouse writes, and alert detection |
-| [service-api](backend/service-api/) | Vehicle status, trip statistics, clip queries, and real-time alerts |
+| [service-api](backend/service-api/) | Assembles the API, starts Spring Boot, and manages PostgreSQL connections and Flyway migrations |
+| [module-telemetry-query](backend/module-telemetry-query/) | Vehicle, analytics, and clip queries, alerts, and historical replay |
+| [module-live-control](backend/module-live-control/) | Viewer sessions, WebRTC negotiation, temporary TURN credentials, vehicle commands, live signals, and requests to save an interval |
+| [module-clip-upload](backend/module-clip-upload/) | Clip upload control, file verification, and publication of clip references to Kafka |
+| [common](backend/common/) | Protobuf messages, MQTT authentication, and batch validation |
 | [frontend](frontend/) | Maps, signal charts, live video, and sensor replay |
 | [infra](infra/) · [k8s](k8s/) | Docker Compose and Kubernetes configuration |
+
+Both Spring applications follow the [same layered architecture](docs/sdd.md#34-spring-서비스의-계층-구조). HTTP controllers and message consumers call application services. Services delegate SQL execution to repositories and Kafka or MQTT publishing to producers. Java records represent DTOs such as clip upload requests and storage acknowledgments.
 
 ## Running Locally
 
@@ -83,7 +115,7 @@ The demo records six cameras, one LiDAR, and five radars to MCAP. The viewer com
 <details>
 <summary>Watch live video and save a clip</summary>
 
-In addition to the Python environment above, install JDK 21, Node.js 22.12 or later in the 22.x series, Docker, and Go. The demo uses the gateway JAR, a local MinIO image, and the Docker network named `fleet`.
+In addition to the Python environment above, install JDK 21, Node.js 22.12 or later in the 22.x series, Docker, and Go. The demo uses the API and ingestion JARs, a local MinIO image, and the Docker network named `fleet`.
 
 ```sh
 simulation/.venv/bin/pip install -r simulation/requirements-live.txt
@@ -95,7 +127,7 @@ make simulator-live
 
 Open the URL printed after `DEMO_READY`. Select **Webots 주행 시작** to start driving, then **라이브 시작** to watch. After at least five seconds, set the duration to five seconds and select **영상 구간 저장**. Download any files you want to keep before stopping the demo, which removes its temporary storage.
 
-`make simulator-live` starts Spring signaling and an ephemeral coturn container. Use `LIVE_UPLINK_BPS=2000000 make simulator-live` and open the same camera in two browsers to trigger MediaMTX handover. With Chrome and Docker, `make live-routing-test` checks P2P, forced TURN and handover without a dataset.
+`make simulator-live` starts the API, MQTT ingestion, and a temporary coturn container. Use `LIVE_UPLINK_BPS=2000000 make simulator-live` and open the same camera in two browsers to trigger MediaMTX handover. With Chrome and Docker, `make live-routing-test` checks P2P, forced TURN and handover without a dataset.
 
 Viewers of the same camera share one H.264 encoder per active quality level. A slow peer can move to a lower resolution independently. Sustained congestion on at least two peers of that camera triggers a switch to MediaMTX.
 
@@ -107,7 +139,16 @@ docker compose --env-file /dev/null -p fleet-live -f infra/live-media-compose.ym
 STUN_URL=stun:127.0.0.1:3478 TURN_URL=turn:127.0.0.1:3478 make simulator-live
 ```
 
-For standalone use, supply the same `SIGNALING_SECRET` (at least 32 characters) to the JAR built by `make signaling-build` and `simulation/scripts/live_control.py`. Pass `--signaling-url http://127.0.0.1:8096` to the controller and vehicle launcher. Configure `--stun-url` and `--turn-url` on the controller. Omitting signaling keeps MediaMTX-only mode. The local setup uses a single signaling instance. Remote use requires HTTPS, operator authentication and a reachable TURN host.
+To run outside the demo, prepare MQTT certificates and start MediaMTX, then launch the API as below. Set the edge launcher’s `--signaling-url` to the same API origin (`http://127.0.0.1:8080`). Use `LIVE_DIRECT=false` for MediaMTX only.
+
+Viewer leases, commands and clip jobs share one PostgreSQL database. Live control uses the existing `CLIP_DB_URL`, `CLIP_DB_USERNAME` and `CLIP_DB_PASSWORD` settings even when uploads are disabled. Existing Python SQLite history is not imported. Enable live control on a single instance. Remote use requires operator authentication, HTTPS and a browser origin policy.
+
+Start the local stack and run `make mqtt-broker`, `make certs`, and `make clip-storage` first.
+
+```sh
+docker compose --env-file /dev/null -p fleet-live -f infra/live-media-compose.yml up -d media
+SPRING_PROFILES_ACTIVE=local LIVE_ENABLED=true LIVE_DIRECT=true CLIP_UPLOADS_ENABLED=true make api
+```
 
 </details>
 
@@ -118,7 +159,8 @@ For standalone use, supply the same `SIGNALING_SECRET` (at least 32 characters) 
 |---|---|
 | `make up` | Start the local Docker Compose stack |
 | `make ch-schema` / `make flink-submit` | Apply the ClickHouse schema, then submit the storage and alert jobs |
-| `make certs` / `make gateway` | Generate development certificates and start the local gateway |
+| `make mqtt-broker` / `make ingestion` | Prepare MQTT certificates and EMQX, then run ingestion |
+| `make certs` / `make clip-storage` | Issue development HTTPS certificates and start PostgreSQL and the MinIO proxy |
 | `make api` / `make dashboard` | Start the Spring API and the API-backed console in separate terminals |
 | `make down` | Stop the local stack and keep data volumes |
 
@@ -131,11 +173,11 @@ To receive vehicle data, also run the [vehicle agent](edge/README.md) and teleme
 
 Host applications use Node.js 22 for local configuration. See the [example settings](.env.example). Shell variables take precedence over the root `.env` file. Select an alternative file with `make api FLEET_ENV_FILE=/path/to/file`.
 
-Use `KAFKA_BOOTSTRAP` and `CLICKHOUSE_URL` for the API and gateway. Flink jobs in Compose use `FLINK_KAFKA_BOOTSTRAP` and `FLINK_CLICKHOUSE_URL` with Compose service addresses. Recreate affected containers and resubmit the jobs after changing these values.
+Use `KAFKA_BOOTSTRAP` and `CLICKHOUSE_URL` for the API. Flink jobs in Compose use `FLINK_KAFKA_BOOTSTRAP` and `FLINK_CLICKHOUSE_URL` with Compose service addresses. Recreate affected containers and resubmit the jobs after changing these values.
 
-The cloud gateway uses `SPRING_PROFILES_ACTIVE=cloud`, `CLIP_DB_URL`, `CLIP_MQTT_URI`, `OBJECT_STORE_BUCKET`, and `OBJECT_STORE_REGION`. S3 uses the default AWS credential chain. Set `OBJECT_STORE_PRESIGN_ENDPOINT` for a separate vehicle-facing HTTPS address. For local MinIO, `make gateway` selects the local profile.
+Enable clip handling on the API with `CLIP_UPLOADS_ENABLED=true` and set `CLIP_DB_URL`, `MQTT_URI`, `OBJECT_STORE_BUCKET`, and `OBJECT_STORE_REGION`. Live control and uploads share one MQTT broker by default. A legacy `CLIP_MQTT_URI` takes precedence for uploads. S3 uses the default AWS credential chain. Set `OBJECT_STORE_PRESIGN_ENDPOINT` for a separate vehicle-facing HTTPS address. Use `SPRING_PROFILES_ACTIVE=local` for local MinIO.
 
-Route `/api/live` and `/api/fleet` to the control service and other `/api` requests to the Spring API. The Vite development proxy uses `VITE_LIVE_API` and `VITE_API` respectively.
+Route all `/api` traffic to the Spring API. Vite uses `VITE_API` by default. Edge signaling uses `GET /offers` and `POST /answers` on the same server. Restrict `/internal/live/media-auth` to MediaMTX.
 
 In GitHub **Settings → Environments → cloud**, store service addresses, bucket settings, and `ODD_BOUNDS` as variables and database credentials as secrets. [Runtime configuration](.github/workflows/configuration.yml) checks Compose defaults or cloud settings. Supply the same values to the deployment environment.
 
@@ -150,7 +192,9 @@ Local tests use Webots and nuScenes recordings. The mini dataset contains drives
 <details>
 <summary>Test commands and prerequisites</summary>
 
-The API and gateway use JDK 21, and Flink uses JDK 17. Integration tests require Docker. Vehicle tests use the Python environment above.
+The API and ingestion service use JDK 21, and Flink uses JDK 17. Integration tests require Docker. Vehicle tests use the Python environment above.
+
+Run `./backend/gradlew -p backend :module-live-control:test` to test live control, including signaling. The `:service-api:check` task checks all three domain modules and the assembled API.
 
 ```sh
 bash scripts/build-validation-minio.sh
@@ -158,11 +202,14 @@ FLEET_TEST_MINIO_IMAGE=fleet-minio:RELEASE.2025-04-08T15-41-24Z ./backend/gradle
 ./flink-pipeline/gradlew -p flink-pipeline clean build
 make mqtt-test
 make mqtt-integration-test
+make live-camera-unit
+make live-routing-test
+make live-upload-test
 make flink-test
 make simulator-test
 ```
 
-The simulator tests require Webots. For just the Java unit tests, run `./backend/gradlew -p backend test && make flink-test`. The API integration suite (`./backend/gradlew -p backend :service-api:integrationTest`) starts a disposable ClickHouse instance with Testcontainers. To supply your own disposable database, apply [the schema](infra/clickhouse/001-schema.sql) and pass `-PclickhouseTestUrl=jdbc:ch://localhost:8123/fleet`. Never use a shared or production database for these tests.
+The simulator tests require Webots. For just the Java unit tests, run `./backend/gradlew -p backend test && make flink-test`. The query module’s integration suite (`./backend/gradlew -p backend :module-telemetry-query:integrationTest`) starts a disposable ClickHouse instance with Testcontainers. To supply your own disposable database, apply [the schema](infra/clickhouse/001-schema.sql) and pass `-PclickhouseTestUrl=jdbc:ch://localhost:8123/fleet`. Never use a shared or production database for these tests.
 
 </details>
 

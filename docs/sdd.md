@@ -41,7 +41,43 @@ nuScenes mini 10장면의 원본 크기를 전체 주행 구간 196.5초로 나�
 
 ## 3. 시스템 아키텍처
 
-[![FleetSentinel 시스템 아키텍처. 차량 데이터 수집, 스트림 처리, 원본 클립 저장과 실시간 관제 흐름](fleetsentinel-architecture.png)](fleetsentinel-architecture.png)
+Spring Boot 애플리케이션은 두 개다. 차량이 신호를 보내고 저장 확인을 받는 경로는 관제 API를 거치지 않는다. 관제 API를 재시작하는 동안에도 EMQX와 Kafka가 정상이라면 수집과 저장 확인은 계속된다.
+
+```mermaid
+flowchart LR
+    EDGE["차량"] <--> MQTT["EMQX"]
+    MQTT <-->|신호 · 객체 배치와 저장 ACK| INGEST["service-telemetry-ingestion<br/>Spring Boot"]
+    INGEST --> KAFKA["Kafka · telemetry.records"]
+    subgraph API["service-api · Spring Boot"]
+        QUERY["차량 · 통계 조회와 경보"]
+        LIVE["라이브 관제<br/>시청 세션 · WebRTC 시그널링 · 구간 저장 요청"]
+        CLIP["클립 업로드 제어 · 검증"]
+    end
+    style API stroke-dasharray: 6 4
+    EDGE <-->|SDP| LIVE
+    MQTT <-->|명령 · 결과 · 실시간 신호| LIVE
+    MQTT <-->|업로드 요청 · 응답| CLIP
+    CLIP -->|검증된 원본 참조| KAFKA
+    CLIP --> PG["PostgreSQL"]
+    LIVE --> PG
+    UI["관제 화면"] <-->|REST · SSE| QUERY
+    UI <-->|시청 · 저장| LIVE
+```
+
+| 배포 단위 | 부하를 결정하는 요인 | 운영 기준 |
+|---|---|---|
+| [`service-telemetry-ingestion`](../backend/service-telemetry-ingestion) | 차량 수, 채널 수, 보고 주기, 재전송량 | 배치 처리량과 Kafka 저장 확인 지연을 보고 수집 자원을 조정한다. |
+| [`service-api`](../backend/service-api) | 동시 조회·시청자 수, 실시간 신호량, 검증할 원본의 크기 | 조회 지연과 검증 워커 사용량을 함께 본다. 시청 세션과 진행 중인 협상은 한 인스턴스가 맡는다. |
+
+관제 API는 [세 개의 Gradle 라이브러리 모듈](../backend/settings.gradle)을 [실행 모듈](../backend/service-api/build.gradle)에서 조합하는 모듈러 모놀리스다. [조회·경보](../backend/module-telemetry-query/), [라이브 관제](../backend/module-live-control/), [클립 업로드](../backend/module-clip-upload/) 사이에는 컴파일 의존성이 없다. 라이브 관제 모듈의 [`live.signaling` 패키지](../backend/module-live-control/src/main/java/io/fleetsentinel/api/live/signaling/)가 WebRTC 연결 협상과 임시 TURN 자격증명 발급을 담당한다. 라이브 관제, 클립 업로드, 수집 서버가 사용하는 MQTT 인증과 Protobuf 메시지는 [공통 라이브러리](../backend/common/)에 둔다.
+
+수집 서비스는 EMQX 공유 구독을 사용한다. 여러 인스턴스에서 동시에 수신하려면 각 연결에 고유한 MQTT 클라이언트 ID가 필요하다.
+
+관제 API는 라이브 세션과 차량 명령, 클립 작업을 같은 PostgreSQL 연결 풀로 처리한다. 진행 중인 SDP 교환은 메모리에 있고 MQTT 명령은 하나의 `command-service` 연결이 담당하므로 라이브 제어는 한 인스턴스에서만 켠다.
+
+기본 [API 설정](../backend/service-api/src/main/resources/application.yml)에서는 라이브와 클립 기능을 꺼 둔다. 라이브 관제는 `LIVE_ENABLED=true`, WebRTC 직접 연결은 추가로 `LIVE_DIRECT=true`, 클립 업로드는 `CLIP_UPLOADS_ENABLED=true`로 켠다.
+
+라이브 데모는 Actuator의 `/actuator/health/liveMqtt`에서 MQTT 연결과 구독 완료를 확인한다. 데모에서만 구성 요소별 상태를 노출한다. 직접 연결을 끄면 API는 TURN 설정을 검사하지 않고 차량용 `/offers`와 `/answers`를 등록하지 않는다.
 
 ### 3.1 차량 데이터 수집
 
@@ -49,17 +85,18 @@ nuScenes mini 10장면의 원본 크기를 전체 주행 구간 196.5초로 나�
 flowchart TD
     EDGE["차량 수집기"] -->|신호 · 객체| OUTBOX["SQLite 이력 · outbox"]
     OUTBOX --> MQTT["EMQX"]
-    MQTT --> INGEST["Telemetry Ingestion Service"]
+    MQTT --> INGEST["service-telemetry-ingestion"]
     INGEST --> KAFKA["Kafka"]
     INGEST -->|저장 ACK| MQTT
     MQTT -->|저장 ACK| OUTBOX
     EDGE -->|센서 원본| MCAP["차량 MCAP"]
-    MCAP -->|선택한 파일 · HTTPS| OBJ["오브젝트 스토리지"]
-    OBJ -->|크기 · SHA-256 검증| REF["Clip Upload Service"]
+    MQTT <-->|작업 상태 · 파트별 서명 URL| REF["service-api · 클립 모듈"]
+    MCAP -->|선택한 파일 · HTTPS| OBJ["S3 · 로컬 MinIO"]
+    OBJ -->|완성 객체 읽기| REF
     REF -->|파일 참조| KAFKA
 ```
 
-차량 수집기는 신호·객체를 SQLite에 기록하고, 정책에 따라 전송할 관측을 outbox에 넣는다. MQTT는 차량 업링크와 명령 하행에 같은 연결을 쓰고, EMQX가 차량별 토픽·구독·세션을 관리한다. 기존 gRPC 경로는 WAL 재생과 누적 저장 확인(CACK)에 사용한다. [차량 데이터 수집과 재생](../simulation/README.md)
+차량 수집기는 신호·객체를 SQLite에 기록하고, 정책에 따라 전송할 관측을 outbox에 넣는다. 차량은 MQTT 연결 하나로 배치를 보내고 명령을 받는다. EMQX가 차량별 토픽·구독·세션을 관리한다. [차량 데이터 수집과 재생](../simulation/README.md)
 
 ### 3.2 실시간 데이터 처리
 
@@ -78,13 +115,17 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    CH["ClickHouse"] --> API["Spring API"]
-    ALERT["Kafka · fleet.alerts"] --> API
-    API -->|REST · SSE| UI["관제 화면"]
-    UI -->|시청 · 저장 요청| CTRL["관제 제어 서비스"]
+    subgraph API["service-api · Spring Boot"]
+        QUERY["차량 · 통계 조회와 경보"]
+        CTRL["라이브 관제<br/>시청 세션 · WebRTC 시그널링"]
+    end
+    style API stroke-dasharray: 6 4
+    CH["ClickHouse"] --> QUERY
+    ALERT["Kafka · fleet.alerts"] --> QUERY
+    QUERY -->|REST · SSE| UI["관제 화면"]
+    UI <-->|시청 · 저장 요청 · SDP| CTRL
     CTRL -->|차량별 MQTT 명령| EDGE["차량"]
-    CTRL <-->|SDP| SIGNAL["Spring Signaling Service"]
-    EDGE <-->|SDP| SIGNAL
+    EDGE <-->|SDP| CTRL
     EDGE -->|P2P| UI
     EDGE --> TURN["coturn"]
     TURN --> UI
@@ -92,7 +133,23 @@ flowchart TD
     MEDIA -->|WebRTC · WHEP| UI
 ```
 
-관제 화면은 API에서 최신 상태·운행 통계·클립을 조회하고 SSE로 경보를 받는다. 경보 시간대를 기준으로 신호 이력을 탐색하고, 보존된 영상과 점군을 Rerun으로 재생한다. 라이브 영상은 시청 요청이 있는 동안 별도 WebRTC 경로로 전달한다. [저장 구조와 조회](data-design.md#9-저장-구조와-조회)
+관제 화면은 API에서 최신 상태·운행 통계·클립을 조회하고 SSE로 경보를 받는다. `/api/stream`은 여러 차량을 함께 구독해도 차량별로 신호를 묶어 보낸다. 경보 시간대를 기준으로 신호 이력을 탐색하고, 보존된 영상과 점군을 Rerun으로 재생한다. 라이브 영상은 시청 요청이 있는 동안 별도 WebRTC 경로로 전달한다. [저장 구조와 조회](data-design.md#9-저장-구조와-조회)
+
+### 3.4 Spring 서비스의 계층 구조
+
+관제 API와 수집 서비스는 같은 패키지 규칙을 사용한다. DB에 직접 접근하는 관제 API에만 `repository`를 둔다.
+
+| 패키지 | 역할 | 구현 예시 |
+|---|---|---|
+| `web`, `messaging.consumer` | HTTP 요청이나 수신 메시지를 해석해 애플리케이션 서비스를 호출한다. | [라이브 관제 API](../backend/module-live-control/src/main/java/io/fleetsentinel/api/live/web/LiveController.java) · [MQTT 배치 수신](../backend/service-telemetry-ingestion/src/main/java/io/fleetsentinel/ingestion/messaging/consumer/TelemetryMqttConsumer.java) |
+| `application` | 업무 규칙과 처리 순서를 결정한다. 수집 서비스는 Kafka가 배치의 모든 레코드 저장을 확인한 뒤에만 차량에 ACK를 보낸다. | [텔레메트리 수집](../backend/service-telemetry-ingestion/src/main/java/io/fleetsentinel/ingestion/application/TelemetryIngestionService.java) · [클립 업로드](../backend/module-clip-upload/src/main/java/io/fleetsentinel/api/clip/application/ClipUploadService.java) |
+| `repository` | SQL 실행과 결과 매핑, 영속 엔티티 조회·저장을 담당한다. | [ClickHouse 조회](../backend/module-telemetry-query/src/main/java/io/fleetsentinel/api/telemetry/repository/TelemetryRepository.java) · [PostgreSQL 세션 저장](../backend/module-live-control/src/main/java/io/fleetsentinel/api/live/repository/LiveSessionRepository.java) |
+| `messaging.producer` | Kafka 레코드와 MQTT 메시지를 구성해 발행한다. | [Kafka 레코드 발행](../backend/service-telemetry-ingestion/src/main/java/io/fleetsentinel/ingestion/messaging/producer/TelemetryKafkaProducer.java) · [MQTT 저장 ACK](../backend/service-telemetry-ingestion/src/main/java/io/fleetsentinel/ingestion/messaging/producer/TelemetryAckProducer.java) |
+| `dto` | 요청과 응답의 필드를 Java `record`로 정의한다. | [클립 업로드 요청·응답](../backend/module-clip-upload/src/main/java/io/fleetsentinel/api/clip/dto/ClipApi.java) · [저장 ACK](../backend/service-telemetry-ingestion/src/main/java/io/fleetsentinel/ingestion/dto/TelemetryAck.java) |
+
+두 실행 모듈의 `test` 작업은 같은 [ArchUnit 테스트](../backend/src/test/java/io/fleetsentinel/LayeredArchitectureTest.java)를 실행한다. HTTP 요청과 Kafka 메시지를 처리하는 메서드마다 애플리케이션 서비스를 호출하거나 메서드 참조로 전달하는지 검사한다. 컨트롤러나 메시지 소비자가 저장소에 직접 접근하거나 저장소와 프로듀서가 서비스나 컨트롤러를 참조하면 빌드가 실패한다. 시그널링처럼 여러 계층이 같은 패키지에 있는 경우에는 Spring 애너테이션으로 역할을 구분한다.
+
+서비스는 Spring MVC에 의존하지 않는다. 예를 들어 [라이브 시그널링 서비스](../backend/module-live-control/src/main/java/io/fleetsentinel/api/live/application/LiveSignalingService.java)는 협상 결과를 `CompletableFuture`로 반환하고 [컨트롤러](../backend/module-live-control/src/main/java/io/fleetsentinel/api/live/web/LiveController.java)가 HTTP 응답과 시간 제한을 관리한다.
 
 ## 4. 핵심 문제와 설계 결정
 
@@ -136,19 +193,21 @@ flowchart LR
     class PRE,EVENT,POST,PIN selected
 ```
 
-원본 파일은 사전 서명된 HTTPS URL로 오브젝트 스토리지에 올리고, Kafka에는 위치·시간 범위·크기·체크섬을 담은 참조만 기록한다(Claim-Check). 대용량 파일이 브로커의 전송·복제 비용을 키우는 문제를 줄이면서 관제에서 원본을 찾을 수 있다. 서버는 PostgreSQL에 작업과 참조 발행 상태를 저장한다. 객체 크기·SHA-256 검증과 Kafka 참조 저장을 확인하면 차량에 완료를 응답한다. [원본 참조 계약](data-design.md#53-원시-로그-참조-segmentref)
+`service-api`의 클립 모듈이 MQTT로 업로드 요청을 받아 작업을 만들고 파트별 사전 서명 URL을 발급한다. 차량은 이 URL로 오브젝트 스토리지에 직접 HTTPS 업로드한다. Kafka에는 위치·시간 범위·크기·체크섬을 담은 참조만 기록한다(Claim-Check).
+
+완료 요청이 오면 API의 [전용 워커](../backend/module-clip-upload/src/main/java/io/fleetsentinel/api/clip/application/ClipWorker.java)가 스토리지에서 완성 객체 전체를 읽어 크기와 SHA-256을 대조한다. 이때 API도 네트워크와 CPU를 쓰므로 인스턴스당 동시에 처리하는 작업을 두 건으로 제한하고, 대기 작업과 참조 발행 상태는 PostgreSQL에 둔다. 검증한 참조가 Kafka에 저장되면 차량에 완료를 알린다. [원본 참조 계약](data-design.md#53-원시-로그-참조-segmentref)
 
 #### 4.1.3 전송 유실과 중복 처리
 
 **연결 요구사항** N1 · N4
 
-전송 대상은 차량 SQLite의 영속 outbox에 넣는다. Telemetry Ingestion Service는 MQTT 배치의 모든 레코드를 Kafka에 저장한 뒤 애플리케이션 ACK를 보낸다. 차량은 배치 ID와 시퀀스 범위가 일치하는 ACK를 받으면 outbox에서 정리한다. MQTT QoS 1은 브로커 전달을 확인한다.
+전송 대상은 차량 SQLite의 영속 outbox에 넣는다. `service-telemetry-ingestion`은 MQTT 배치의 모든 레코드를 Kafka에 저장한 뒤 애플리케이션 ACK를 보낸다. 차량은 배치 ID와 시퀀스 범위가 일치하는 ACK를 받으면 outbox에서 정리한다. MQTT QoS 1은 브로커 전달을 확인한다.
 
 ```mermaid
 sequenceDiagram
     participant V as 차량
     participant M as EMQX
-    participant B as Bridge
+    participant B as 수집 서비스
     participant K as Kafka
     V->>V: SQLite outbox에 기록
     V->>M: 배치 전송
@@ -167,7 +226,7 @@ sequenceDiagram
 
 **연결 요구사항** N2
 
-신호와 객체는 Protobuf로 바이너리 직렬화한다. 공통 스키마로 필드와 타입을 유지하면서 텍스트 표현에 필요한 전송 바이트를 줄인다. 배치는 여러 레코드를 한 메시지로 묶고, 압축은 직렬화된 바이트를 별도 코덱으로 줄인다. 현재 차량 MCAP의 컨테이너 압축은 꺼져 있고, LZ4는 기존 gRPC 게이트웨이의 Kafka producer 설정에 적용돼 있다. [Protobuf 스키마](../contracts/proto/ingest.proto)
+신호와 객체는 Protobuf로 바이너리 직렬화한다. 공통 스키마로 필드와 타입을 유지하면서 텍스트 표현에 필요한 전송 바이트를 줄인다. 차량은 여러 관측을 한 MQTT 배치로 묶고, 수집 서비스는 배치를 풀어 관측별로 Kafka에 기록한다. 현재 차량 MCAP의 컨테이너 압축은 꺼져 있다. [Protobuf 스키마](../contracts/proto/ingest.proto)
 
 ### 4.2 실시간 데이터 처리
 
@@ -175,7 +234,7 @@ sequenceDiagram
 
 ClickHouse 적재가 밀려도 이상을 계속 판정할 수 있도록 Flink 저장 잡과 경보 잡을 분리했다. Flink SQL은 저장·실패 격리(DLQ)와 채널별 경보 경로를 정의한다. Java 커넥터는 Protobuf 해석, 값 검증·좌표 변환, 중복 처리, 차량별 상태·타이머, ClickHouse JDBC 배치 쓰기를 담당한다. 원본 상태는 JDBC에서 문자열로 바인딩해 ClickHouse의 `Enum8`에 저장한다. 타이머는 새 입력이 끊긴 상태에서도 미수신을 감지한다. [저장 SQL](../flink-pipeline/sql/jobs/storage.sql) · [경보 SQL](../flink-pipeline/sql/jobs/alerts.sql)
 
-경보 잡은 Protobuf를 열기 전에 Kafka 헤더로 `status`·`event` 신호를 고른다. 기존 gRPC의 스트림 헤더 없는 신호도 호환한다. 오래된 이력은 저장해 조사에 쓰고, 경보는 현재 판정에 유효한 관측으로 계산한다. [시간 계약](data-design.md#6-시간-계약)
+경보 잡은 Protobuf를 열기 전에 Kafka 헤더로 `status`·`event` 신호를 고른다. 과거에 Kafka에 기록된 `stream_id` 헤더 없는 신호도 읽을 수 있다. 오래된 이력은 저장해 조사에 쓰고, 경보는 현재 판정에 유효한 관측으로 계산한다. [시간 계약](data-design.md#6-시간-계약)
 
 ```mermaid
 flowchart TD
@@ -197,7 +256,9 @@ Flink는 각 체크포인트에 잡 상태와 Kafka 소비 위치를 기록한�
 
 Kafka에 경보를 기록해 API 재시작 중에도 경보 판정을 계속한다. API는 SSE로 시작·복귀를 전달하고, 별도 소비자가 경보 시작을 ClickHouse에 보관해 운행 통계와 사건 조회에 제공한다. 재전달된 경보는 동일한 이벤트 ID로 식별한다.
 
-관제 제어 서비스가 시청 세션과 카메라별 송출 권한을 관리한다. 시그널링을 켜면 브라우저가 ICE 후보를 포함한 SDP를 보내고 차량은 MQTT로 전달받은 일회용 ID로 Spring 서버에서 제안을 받아 응답한다. ICE는 직접 연결과 구성된 TURN 후보 중 연결 가능한 경로를 선택한다. 영상이 끊기면 새 PeerConnection으로 재협상한다.
+경보 소비자는 [구독자별 대기열](../backend/module-telemetry-query/src/main/java/io/fleetsentinel/api/telemetry/application/AlertStreamService.java)에 이벤트를 넣고, 각 구독자의 전송 작업이 브라우저에 순서대로 쓴다. 대기열이 가득 차면 해당 연결만 종료한다. 다시 연결할 때는 `Last-Event-ID`를 우선하고 헤더가 없으면 `from`을 사용한다. 해당 ID가 메모리의 보관 범위를 벗어나면 남은 경보를 처음부터 보낸다.
+
+라이브 관제 모듈의 [LiveSessions](../backend/module-live-control/src/main/java/io/fleetsentinel/api/live/application/LiveSessions.java)가 시청 세션과 카메라별 송출 권한을 관리한다. 직접 연결을 켜면 브라우저가 ICE 후보를 포함한 SDP 제안을 보내고 라이브 관제 모듈이 [OfferExchange](../backend/module-live-control/src/main/java/io/fleetsentinel/api/live/signaling/OfferExchange.java)에 등록한다. 차량은 MQTT로 전달받은 일회용 ID로 [시그널링 API](../backend/module-live-control/src/main/java/io/fleetsentinel/api/live/signaling/ExchangeController.java)에서 제안을 받아 응답한다. ICE는 직접 연결과 구성된 TURN 후보 중 연결 가능한 경로를 선택한다. 영상이 끊기면 새 PeerConnection으로 재협상한다.
 
 차량 전체 영상 예산은 기본 6 Mbps이고 개별 송출의 목표 상한은 2 Mbps다. 같은 카메라에 시청자를 추가할 때 다른 카메라의 송출까지 합산한 예상량이 예산을 넘으면 MediaMTX로 전환한다. 전환 중에도 예산을 나누며, 최소 비트레이트를 확보할 수 없으면 새 요청을 거절한다. 기존 관제자가 WHEP 영상의 첫 프레임을 확인할 때마다 해당 개별 송출을 해제한다. 마지막 시청자가 나갈 때까지 중계 경로를 유지한다.
 

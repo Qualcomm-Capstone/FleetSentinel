@@ -1,8 +1,15 @@
 # 로컬 Kubernetes 배포
 
-`clips-local`은 개발 PC에서 차량 시뮬레이터의 MQTT 수집과 원본 클립 업로드를 시험하는 kind 구성이다. 신호는 EMQX와 Spring Telemetry Ingestion Service를 거쳐 Kafka로 들어가고, 차량은 게이트웨이에서 발급한 서명 URL로 원본을 MinIO에 올린다. Flink와 ClickHouse 검증에는 별도의 [모니터링 클러스터](overlays/flink-monitoring/README.md)를 사용한다.
+`clips-local`은 개발 PC에서 차량 시뮬레이터의 MQTT 수집과 원본 클립 업로드를 시험하는 kind 구성이다. 신호는 EMQX와 수집 서버를 거쳐 Kafka로 들어가고, 차량은 API가 발급한 서명 URL로 원본을 MinIO에 올린다.
 
-기존 MQTT 인증서와 대시보드 호환을 위해 수집 서버의 Deployment 이름은 `mqtt-bridge`, 인증서 CN은 `bridge`로 유지한다. 9101 포트에서 `/ready`는 MQTT 구독 완료를, `/metrics`는 Kafka 전송 통계를 제공한다.
+| Spring Boot 애플리케이션 | Deployment | 클러스터 내부 주소 |
+|---|---|---|
+| `service-api` | `gateway`, `gateway-secondary` | `gateway:8080` HTTP, `gateway:8082` 관리 |
+| `service-telemetry-ingestion` | `mqtt-bridge` | Pod의 9101 포트에서 `/ready`, `/metrics` |
+
+API 두 인스턴스는 같은 이미지와 PostgreSQL 작업 큐를 사용한다. API와 수집 서버는 `fleet-config`의 `MQTT_URI`에서 브로커 주소를 읽는다. API의 MQTT 인증서 CN은 각각 `clip-service`, `clip-service-2`다. 수집 서버는 `bridge` 인증서로 접속한다.
+
+`clips-local`은 ClickHouse와 Flink를 배포하지 않으므로 이 구성에서는 통계 조회를 시험할 수 없고 Kafka 알림 구독을 끈다. 실시간 영상 관제와 시그널링도 기본적으로 꺼져 있다. Flink와 ClickHouse 검증에는 별도의 [모니터링 클러스터](overlays/flink-monitoring/README.md)를 사용한다.
 
 ## 시작
 
@@ -14,7 +21,7 @@ kubectl --kubeconfig mqtt-local/k8s/kubeconfig --context kind-fleetsentinel \
   -n fleetsentinel get pods,svc,pvc
 ```
 
-스크립트가 전용 클러스터 `fleetsentinel`을 만들고 개발 인증서와 서비스를 설치한다. 다시 실행하면 기존 인증서와 볼륨을 사용하고 브로커·게이트웨이·bridge·TLS 프록시를 재시작한다.
+스크립트가 전용 클러스터 `fleetsentinel`을 만들고 개발 인증서와 서비스를 설치한다. 다시 실행하면 기존 인증서와 볼륨을 사용하고 브로커·API·수집 서버·TLS 프록시를 재시작한다.
 
 ## 차량 연결
 

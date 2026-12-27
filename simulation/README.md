@@ -28,6 +28,12 @@ cd simulation
 
 센서별 데이터 형식과 발생량은 [데이터 설계](../docs/data-design.md)에 정리했다.
 
+## 수동 MQTT 명령
+
+`simulation/scripts/mqtt_ingest.py operator`는 격리된 테스트 브로커에서 수집 정책 변경, 이력 요청, 진단, 클립 요청과 상태 확인에 사용한다. 기본 EMQX 설정은 인증서의 CN을 클라이언트 ID로 사용한다. 같은 브로커에서 `command-service` 인증서를 쓰는 Spring 라이브 제어나 다른 수동 명령 도구가 실행 중이면 기존 연결이 끊기므로 함께 실행하지 않는다.
+
+라이브 시청과 구간 저장·조회·재시도는 [Spring API](../backend/service-api/)가 처리한다. 수동 도구는 기존 SQLite에 남은 해당 명령을 재전송하지 않는다.
+
 ## Webots: nuScenes 기준 센서 구성
 
 macOS에 Webots R2025a를 설치한다. 기본 경로는 `/Applications/Webots.app`이다. 저장소 루트에서 다음 명령으로 주행·제동·재출발 장면을 기록한다.
@@ -41,7 +47,7 @@ make simulator-demo
 ## 코드 구성
 
 - `webots/`에는 가상 차량과 센서, `nuscenes/`에는 주행 데이터 판독과 MCAP 변환 코드가 있다.
-- `scripts/`에는 차량 재생과 관제 실행 명령이 있다. `services/`는 로컬 데모와 통합 테스트가 함께 사용하는 서버를 실행하고 종료한다.
+- `scripts/`에는 차량 재생과 시뮬레이터 실행 명령이 있다. 관제 세션과 WebRTC 협상은 [Spring API](../backend/service-api/)가 담당한다. `services/`는 로컬 데모와 통합 테스트가 함께 사용하는 서버를 실행하고 종료한다.
 - 대시보드의 로컬 재생 데이터는 저장소 루트에서 `simulation/.venv/bin/python frontend/scripts/build_dashboard_fixture.py --dataroot data/nuscenes --out frontend/public/fixture`로 생성한다. 기본 데이터셋은 `v1.0-mini`이며 전체 학습 데이터는 `--version v1.0-trainval`을 지정한다. 생성한 JSON은 Git에서 제외한다.
 - `frontend/scripts/build_replay_layouts.py`는 재생 화면 구성을 바꿀 때만 실행한다. 저장소 루트에서 `simulation/.venv/bin/python frontend/scripts/build_replay_layouts.py`로 생성한다.
 
@@ -56,7 +62,7 @@ simulation/.venv/bin/python -m pip install -r simulation/requirements-live.txt
 simulation/.venv/bin/python -m pytest -q edge/tests simulation/tests
 ```
 
-차량 수집·전송은 `make mqtt-test`로, 센서 인코딩과 좌표 변환은 `make webots-test`로 따로 검증할 수 있다. 외부 서비스가 필요한 통합 테스트는 별도로 실행한다. `make mqtt-integration-test`는 Docker에서 브로커와 Kafka를 띄우고, `make live-routing-test`는 Chrome에서 P2P, TURN, MediaMTX 전환을 검증한다.
+차량 수집·전송은 `make mqtt-test`로, 센서 인코딩과 좌표 변환은 `make webots-test`로 따로 검증할 수 있다. 외부 서비스가 필요한 통합 테스트는 별도로 실행한다. `make mqtt-integration-test`는 Docker에서 브로커와 Kafka를 띄우고, `make live-routing-test`는 Chrome에서 P2P, TURN, MediaMTX 전환을 검증한다. `make live-upload-test`는 [데모 실행 환경](../README.md)에서 Webots 없이 시청 세션의 구간 저장 요청, MCAP 내용과 해시, Kafka 발행을 검사한다.
 
 [전체 실행 명령](../Makefile) · [MQTT 전송 설계](../docs/sdd.md#413-전송-유실과-중복-처리)
 

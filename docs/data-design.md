@@ -373,9 +373,10 @@ pie showData
 
 ## 5. 필드 계약
 
-MQTT·gRPC·Kafka의 텔레메트리 본문은 같은 Protobuf 메시지를 사용한다.
-차량 신호와 객체는 MQTT 배치나 gRPC 스트림에서 받고, 업로드 서버도 원본 파일 참조를
-같은 형식으로 Kafka에 발행한다. [Protobuf 정의](../contracts/proto/ingest.proto)
+차량은 신호와 객체를 Protobuf 메시지로 만들어 MQTT 배치에 담는다.
+`service-telemetry-ingestion`은 배치를 풀어 각 메시지를 Kafka 레코드로 발행한다.
+`service-api`의 클립 모듈은 검증을 마친 원본 파일의 참조를 같은 토픽에 발행한다.
+[Protobuf 정의](../contracts/proto/ingest.proto)
 
 ### 5.0 전송 식별자와 Kafka 헤더
 
@@ -385,7 +386,7 @@ Kafka의 기본 텔레메트리 토픽은 `telemetry.records`, 파티션 키는 
 | 헤더 | 값과 의미 |
 |---|---|
 | `vehicle_id` | 인증 경로로 식별한 차량 |
-| `boot_id` | gRPC WAL의 세션 ID, Telemetry Ingestion Service가 차량·원천 boot·stream으로 만든 UUIDv5, 또는 서버의 `clip-<작업 ULID>` |
+| `boot_id` | 수집 서비스가 차량·원천 boot·stream으로 만든 UUIDv5. 클립 참조에는 `clip-<작업 ULID>` 사용 |
 | `seq` | 영속 수용 시 발급한 순번. MQTT는 stream별로 할당하며 서버 클립 참조는 `0` |
 | `kind` | `RECORD_KIND_SIGNAL`, `RECORD_KIND_PERCEPTION`, `RECORD_KIND_SEGMENT_REF` |
 | `payload_format` | `protobuf-v1`. Kafka value는 `kind`에 대응하는 단일 메시지의 직렬화 바이트 |
@@ -393,6 +394,10 @@ Kafka의 기본 텔레메트리 토픽은 `telemetry.records`, 파티션 키는 
 | `stream_id` | MQTT 전달 목적. `status`, `event`, `history` |
 | `report_interval_ms` | MQTT 보고 간격. 최신성·미수신 기준 계산에 사용 |
 | `producer_origin` | 서버가 발행한 클립 참조에 `clip-upload` 표시 |
+
+차량 인증서의 CN은 `vehicle-` 접두사를 포함해 최대 64자다. 수집·라이브·클립 모듈은
+[공통 구독 처리](../backend/common/src/main/java/io/fleetsentinel/mqtt/MqttSubscription.java)에서
+브로커가 모든 토픽에 QoS 1을 승인했는지 확인한다. 연결이 유지돼도 구독이 거절되거나 QoS가 낮아지면 재시도한다.
 
 플랫폼은 MQTT QoS 1에서 브로커의 PUBACK과 수집 서비스의 application ACK를 구분한다.
 차량은 `fleet/v1/{vehicle_id}/up/{stream}`에 영속 outbox의 배치를 발행하고,
@@ -403,14 +408,14 @@ Kafka의 기본 텔레메트리 토픽은 `telemetry.records`, 파티션 키는 
 
 수집 서비스는 배치 전체의 Kafka 쓰기가 성공하면 차량·원천 boot·stream·배치 ID·첫 순번·마지막 순번을
 JSON으로 돌려준다. 차량은 보관한 배치와 결과가 일치할 때 해당 outbox 범위만 삭제한다.
-이 확인의 범위는 Kafka까지다. gRPC `StreamTelemetry`의 누적 `ack_seq`도 Kafka 쓰기 확인을
-기준으로 그 순번까지 WAL을 커밋한다. [MQTT 배치 정의](../edge/fleetsentinel_ingest/mqtt_contract.py) ·
-[배치 전송과 저장 ACK](../backend/service-telemetry-ingestion/src/main/java/io/fleetsentinel/ingestion/BatchDelivery.java) · [차량 SQLite](../edge/fleetsentinel_ingest/telemetry_store.py)
+이 확인의 범위는 Kafka까지다. Flink의 ClickHouse 적재는 비동기로 진행된다.
+[MQTT 배치 정의](../edge/fleetsentinel_ingest/mqtt_contract.py) ·
+[배치 전송과 저장 ACK](../backend/service-telemetry-ingestion/src/main/java/io/fleetsentinel/ingestion/application/TelemetryIngestionService.java) · [차량 SQLite](../edge/fleetsentinel_ingest/telemetry_store.py)
 
 서버가 발행하는 클립의 본문과 헤더는 PostgreSQL outbox에 함께 저장한다. 참조가 재발행되면
 Flink는 인증된 발행 경로가 표시한 `producer_origin`·종류·boot·순번 조합을 확인한 뒤 센서
 시퀀스 창을 거치지 않고 저장 경로로 보낸다. 파일마다 새 boot가 생겨도 센서 상태가 유지되고,
-클립 참조의 중복은 ClickHouse 조회 뷰에서 처리된다. [클립 발행](../backend/service-clip-upload/src/main/java/io/fleetsentinel/gateway/clip/ClipWorker.java) ·
+클립 참조의 중복은 ClickHouse 조회 뷰에서 처리된다. [클립 발행](../backend/module-clip-upload/src/main/java/io/fleetsentinel/api/clip/messaging/producer/ClipReferenceProducer.java) ·
 [Flink 중복 제거](../flink-pipeline/src/main/java/io/fleetsentinel/pipeline/dedup/DedupFunction.java)
 
 ### 5.1 신호 `VehicleSignal`
@@ -464,22 +469,25 @@ ClickHouse 객체 행의 `lat`·`lon`은 NULL로 남긴다.
 ### 5.3 원시 로그 참조 `SegmentRef`
 
 파일은 오브젝트 스토리지에 두고 ClickHouse 클립 카탈로그에서 차량과 시간으로 조회한다.
-MQTT는 작업 제어와 메타데이터 교환에, HTTPS multipart는 파일 전송에 사용한다.
+차량은 MQTT의 `fleet/v1/{vehicle_id}/clip/request`로 작업을 요청하고
+`fleet/v1/{vehicle_id}/clip/response`로 파트별 서명 URL을 받는다.
+차량에서 S3 호환 스토리지로 파일을 직접 전송할 때는 HTTPS 멀티파트 업로드를 사용한다.
 
 | 필드 | Protobuf 타입 | 의미 |
 |---|---|---|
-| `segment_id`, `scene_id` | `string`, `optional string` | 클립 식별자와 장면. 업로드 서버가 발행한 클립에는 작업 ULID를 사용 |
+| `segment_id`, `scene_id` | `string`, `optional string` | 클립 식별자와 장면. 클립 모듈은 작업 ULID를 식별자로 사용 |
 | `blob_uri` | `string` | 원본 파일의 객체 저장 위치 |
 | `t_start`, `t_end` | `int64` | 센서 발생 시각 기준의 구간. Epoch 마이크로초 |
 | `sensor_channels` | `repeated string` | MCAP에 담긴 채널 목록 |
 | `size_bytes`, `sample_count` | `int64`, `int32` | 파일 바이트 수와 MCAP 메시지 수 |
 | `checksum` | `string` | SHA-256을 16진수 64자로 표현 |
-| `state`, `drop_reason` | `State`, `optional string` | 카탈로그의 `UPLOADED` 또는 `DROPPED` 상태와 사유. 현재 업로드 서버는 검증한 파일에 대해 `UPLOADED` 참조를 발행 |
+| `state`, `drop_reason` | `State`, `optional string` | 카탈로그의 `UPLOADED` 또는 `DROPPED` 상태와 사유. 클립 모듈은 검증한 파일에 대해 `UPLOADED` 참조를 발행 |
 | `calibration` | `map<string, string>` | 채널별 캘리브레이션을 JSON 문자열로 저장 |
 
 | 식별자 | 범위와 역할 |
 |---|---|
-| 관제 명령 `command_id` | `clip_request`의 멱등 키. 후속 `clip_status.request_id`로 전달 |
+| 라이브 구간 저장 `request_id` | `raw_export_request`의 `command_id`로 사용. 상태 조회와 재시도는 같은 `request_id`를 참조하며 각 명령은 별도 ID를 가짐 |
+| 파일 보존 명령 `command_id` | `clip_request`의 멱등 키. 후속 `clip_status.request_id`로 전달 |
 | 파일 ID | 차량 spool manifest의 영속 키. 업로드 `create.request_id`에 사용 |
 | 서버 작업 `id`와 참조 `segment_id` | 서버가 같은 차량·파일 요청에 같은 작업 ULID를 반환 |
 | `upload_id` | 현재 multipart 세대. 같은 작업 아래 갱신 가능 |
@@ -489,14 +497,20 @@ MQTT는 작업 제어와 메타데이터 교환에, HTTPS multipart는 파일 �
 `sha256`은 `checksum`이 된다. `scene_id`, `sensor_channels`, `size_bytes`, `sample_count`,
 `calibration`은 동명 필드로 전달한다. `part_size_bytes`는 업로드의 분할 크기이며 기본값은 16 MiB다.
 서버는 `0 < t_start ≤ t_end`와 UTC 2300-01-01 이전의 종료 시각을 검사한다.
-[업로드 요청 검증](../backend/service-clip-upload/src/main/java/io/fleetsentinel/gateway/clip/ClipApi.java) ·
-[참조 인코더](../backend/service-clip-upload/src/main/java/io/fleetsentinel/gateway/clip/ClipReferenceEncoder.java)
+[업로드 요청 검증](../backend/module-clip-upload/src/main/java/io/fleetsentinel/api/clip/dto/ClipApi.java) ·
+[참조 인코더](../backend/module-clip-upload/src/main/java/io/fleetsentinel/api/clip/messaging/producer/ClipReferenceEncoder.java)
 
-서버는 완성 객체의 크기와 SHA-256을 확인한 뒤 참조를 PostgreSQL에 저장한다.
+클립 작업과 outbox는 라이브 세션·명령과 같은 [PostgreSQL 연결 풀](../backend/service-api/src/main/java/io/fleetsentinel/api/config/PostgresConfiguration.java)을 사용한다.
+클립 업로드 모듈과 라이브 관제 모듈이 각각 마이그레이션 SQL을 제공하고, `service-api`는 Flyway로 두 모듈의 SQL을 버전 순서대로 PostgreSQL에 적용한다.
+검증 워커는 완성 객체 전체를 읽어 크기와 SHA-256을 확인한 뒤 참조를 PostgreSQL에 저장한다.
+인스턴스마다 두 워커가 DB에서 작업을 가져온다. 워커가 중단되면 임대 기간이 지난 뒤 다른 워커가 작업을 이어받는다.
+재시도 간격은 연속 실패 횟수에 따라 2초부터 최대 300초까지 두 배씩 늘어난다. 작업이 성공하면 횟수를 초기화한다.
+[V3 마이그레이션](../backend/module-clip-upload/src/main/resources/db/migration/V3__clip_retry_count.sql)은 진행 중인 작업의 기존 선점 횟수를 0으로 바꾸고 임대와 예약 시각은 유지한다.
 참조의 Kafka ACK까지 DB에 기록하면 작업 상태를 `COMPLETED`로 바꾸며, 차량은 이 receipt를
 SQLite에 저장한 뒤 파일의 pin을 해제한다. `part_urls`는 현재 `upload_id`를 반환한다.
 오래된 세대의 `complete`가 409로 돌아오면 차량은 새 세대를 조회하고 ETag를 비운 뒤 파트를 다시 전송한다.
-[서버 작업과 outbox](../backend/service-clip-upload/src/main/resources/db/migration/V1__clip_upload_jobs.sql) ·
+[클립 JPA 설정](../backend/module-clip-upload/src/main/java/io/fleetsentinel/api/clip/config/ClipConfiguration.java) ·
+[서버 작업과 outbox](../backend/module-clip-upload/src/main/resources/db/migration/V1__clip_upload_jobs.sql) ·
 [차량 업로드 상태](../edge/fleetsentinel_ingest/clips/upload_store.py)
 
 요청 시간 범위는 `[start_us, end_us)`다. 요청 여러 건이 한 파일을 공유할 수 있고,
@@ -546,7 +560,7 @@ Flink는 `history`를 실시간 경보에서 제외한다. MQTT 상태의 최신
 Webots 데모는 실행 시작 시각에 시뮬레이션 경과 시간을 더해 관측 시각을 만든다.
 획득 벽시계 시각은 라이브의 전송 지연 계산에 별도로 쓸 수 있다.
 [Flink 실시간 필터](../flink-pipeline/src/main/java/io/fleetsentinel/pipeline/model/Decoded.java) ·
-[최신 위치 조회](../backend/service-api/src/main/java/io/fleetsentinel/api/query/TelemetrySql.java) ·
+[최신 위치 조회](../backend/module-telemetry-query/src/main/java/io/fleetsentinel/api/telemetry/repository/TelemetrySql.java) ·
 [Webots 기록 시간축](../simulation/webots/webots_runtime.py)
 
 ---
@@ -603,11 +617,11 @@ mini 주석의 **23.1%**는 박스 안의 LiDAR 점 수가 0이다. 거리·가�
 | 신호 회전 | `rotation`, `q`, `orientation`의 4성분 벡터에 대해 유한한 노름과 `abs(norm - 1) ≤ 0.001` |
 | 객체 박스 | 폭·길이·높이가 양수이며 회전 쿼터니언에 같은 노름 기준 적용 |
 | 파일 참조 | 파일 크기·메시지 수가 양수, 체크섬 길이 64자, 종료 시각이 시작 시각 이상, 유효 상태값 |
-| 완성 객체 | 업로드 서버가 객체를 읽어 선언한 크기·SHA-256과 대조 |
+| 완성 객체 | 클립 모듈의 전용 워커가 객체를 읽어 선언한 크기·SHA-256과 대조 |
 
 Flink 값 검사 실패는 `BUSINESS_RULE_FAILURE`로 기록한다. mini 조향각 범위는 §5.1의 원천
 측정 기록으로 남긴다. 실시간 경보의 시간 역전 처리와 원본 파일 범위 확인은 각각의 처리 경로에서 수행한다. [Flink 검증 규칙](../flink-pipeline/src/main/java/io/fleetsentinel/pipeline/validate/Rules.java) ·
-[업로드 검증 worker](../backend/service-clip-upload/src/main/java/io/fleetsentinel/gateway/clip/ClipWorker.java)
+[업로드 검증](../backend/module-clip-upload/src/main/java/io/fleetsentinel/api/clip/storage/ClipObjectStore.java)
 
 ---
 
@@ -656,8 +670,8 @@ Flink는 기본 4,096개 시퀀스 창으로 재전송 중복을 줄이고, 복�
 상태 신호 미수신을 센다. ODD 지속과 복귀, 장애 해제는 새 사건 수에 포함하지 않는다.
 미수신 사건의 시각은 마지막 유효 상태의 발생 시각이다. `detected_at_ms`는 별도로 보존하며
 사건 상세에서는 같은 `eventId`의 최초 탐지 시각을 사용한다.
-[경보 기록](../backend/service-api/src/main/java/io/fleetsentinel/api/analytics/OperationalAlertArchive.java) ·
-[사건 조회](../backend/service-api/src/main/java/io/fleetsentinel/api/analytics/OperationsIncidents.java)
+[경보 기록](../backend/module-telemetry-query/src/main/java/io/fleetsentinel/api/telemetry/application/AlertArchiveService.java) ·
+[사건 조회](../backend/module-telemetry-query/src/main/java/io/fleetsentinel/api/telemetry/repository/IncidentRepository.java)
 
 상태 관측 분은 `mission_active`가 0 또는 1인 `fleet_status`를 한 번 이상 관측한 차량·UTC 분의 수다.
 그 분에 값 1을 한 번 이상 관측하면 임무 관측 분에 포함한다. 운행 시간과 가동률 계산에는
@@ -675,10 +689,29 @@ Flink는 기본 4,096개 시퀀스 창으로 재전송 중복을 줄이고, 복�
 일별 조회는 병합 전 시간별 행과 일별 행의 집계 상태를 병합한다. 기존 ClickHouse에서는
 `make ch-schema`로 DDL을 적용하고 `make ch-backfill-operations`로 기존 상태 관측을
 재집계할 수 있다. 경보 아카이브는 Kafka에 남아 있는 오프셋을 기준으로 수집한다.
-[운행 통계 쿼리](../backend/service-api/src/main/java/io/fleetsentinel/api/analytics/OperationsQueries.java) ·
+[운행 통계 쿼리](../backend/module-telemetry-query/src/main/java/io/fleetsentinel/api/telemetry/repository/OperationsRepository.java) ·
 [재집계 SQL](../infra/clickhouse/backfill-operational-status.sql)
 
 ### 9.4 사건 MCAP와 라이브 화면
+
+`service-api`의 라이브 모듈은 시청 세션, 카메라별 송출 상태, 차량별 명령 버전, 구간 저장 요청과
+차량 응답을 클립 작업과 같은 [PostgreSQL 데이터베이스](../backend/module-live-control/src/main/resources/db/migration/V2__live_control.sql)에 기록한다. 현재는 한 인스턴스가 `command-service` 인증서로 MQTT에
+연결해 명령을 보내고 응답을 받는다. 진행 중인 WebRTC 협상과 화면 표시용 최근 신호는 메모리에 둔다.
+[시청 세션](../backend/module-live-control/src/main/java/io/fleetsentinel/api/live/application/LiveSessions.java) ·
+[명령과 응답](../backend/module-live-control/src/main/java/io/fleetsentinel/api/live/application/LiveCommands.java)
+
+API는 시청 중인 차량과 직전에 송출 중이던 차량의 명령만 갱신한다. 마지막 시청자가 떠나면 송출 중지 명령을 한 번 저장하고 차량이 응답할 때까지 유효기간 안에서 재전송한다. SSE는 연결할 때 확인한 세션을 사용하고 카메라·전송 경로 변경, 시청 중지, 유효기간 만료 시 다시 확인한다.
+
+WebRTC 제안을 등록할 자리가 있으면 시청 세션의 연결 ID와 해당 차량의 명령을 한 트랜잭션에 저장한다. 협상이 취소되면 현재 연결 ID가 취소된 제안과 일치할 때만 지운다.
+[명령 발행기](../backend/module-live-control/src/main/java/io/fleetsentinel/api/live/application/LiveCommandDispatcher.java)는 대기 중인 명령을 등록 순서대로 최대 64건씩 조회하고, 브로커가 포화되면 다음 주기에 이어서 발행한다.
+
+차량은 마지막에 적용한 라이브 명령의 버전을 재시작 후에도 기억한다. API는 현재 시각의 밀리초 값과 직전 버전에 1을 더한 값 중 큰 쪽을 다음 버전으로 저장한다. 기존 관제 서버의 낮은 순번이 차량에 남아 있어도 새 명령을 수락할 수 있고, 같은 시각에 명령이 겹치거나 시계가 뒤로 이동해도 순서가 유지된다.
+
+구간 저장 요청은 시청 세션에 귀속된다. 동일 요청 ID로 다시 제출해도 차량 명령의 만료 시각은
+연장되지 않는다. 카메라 전환 후 이전 구간을 다시 요청할 때는 원래 요청의 차량·카메라·시간 범위와
+저장 모드를 유지한다. 같은 세션과 저장 요청에 대해 아직 응답을 받지 못한 유효한 상태 조회 명령이 있으면 API는 새 명령을 발행하지 않고 HTTP 202를 반환한다.
+HTTP 대기 시간인 2초가 지난 뒤 수신한 실패·거절 응답은 다음 조회에서 한 번 전달한다. 완료 결과를 기록한 뒤에는 차량 연결이 끊겨도 해당 세션에서 조회할 수 있다.
+[구간 저장·재시도](../backend/module-live-control/src/main/java/io/fleetsentinel/api/live/application/LiveExports.java)
 
 관제 화면에서 영상을 저장하면 선택한 카메라의 원시 메시지를, 분석 모드에서는 선택 범위의
 카메라·LiDAR·레이더와 이용 가능한 주변 신호·객체를 MCAP로 묶는다. 원본 메시지는 기존
@@ -699,7 +732,7 @@ Webots 원본의 `/signals/*`에는 위치·IMU·차량 상태를 JSON으로 적
 시각의 MQTT 신호 중 가장 최근 값을 찾고, 1.5초를 넘으면 빈 값으로 표시한다.
 제동은 Webots의 지령값과 nuScenes의 계측 압력(bar)을 각각의 단위로 표시한다.
 [라이브 신호 규칙](../frontend/src/lib/liveSignals.ts) ·
-[원천별 라이브 신호 단위](../simulation/control/signals.py)
+[원천별 라이브 신호 단위](../backend/module-live-control/src/main/java/io/fleetsentinel/api/live/application/LiveSignals.java)
 
 ---
 
