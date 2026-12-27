@@ -16,7 +16,7 @@ import java.util.List;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
-/** JDBC 0.9의 RowBinary 전송에는 컬럼명이 포함되지 않으므로 실제 테이블 순서로 정의한다. */
+/** JDBC 0.9의 RowBinary에는 컬럼명이 없으므로 001-schema.sql의 물리 컬럼 순서를 지킨다. */
 enum ClickHouseInsert {
     SIGNAL("fleet.signals_raw", Signal.class, List.of(
             column("scene_id", Signal::sceneId),
@@ -79,6 +79,7 @@ enum ClickHouseInsert {
     private final String sql;
 
     <T extends TelemetryData> ClickHouseInsert(String table, Class<T> type, List<Column<T>> payloadColumns) {
+        // 세 테이블 모두 차량·기록 세대·순번이 앞에 오고 그 뒤에 종류별 컬럼이 이어진다.
         var ordered = new ArrayList<Column<Decoded>>();
         ordered.add(column("vehicle_id", Decoded::vehicleId));
         ordered.add(column("boot_id", Decoded::bootId));
@@ -87,6 +88,7 @@ enum ClickHouseInsert {
             ordered.add(column(field.name(), row -> field.value().apply(type.cast(row.data()))));
         }
         columns = List.copyOf(ordered);
+        // 동일한 목록에서 SQL과 바인딩 순서를 정해 컬럼을 추가할 때 인덱스가 어긋나지 않게 한다.
         String names = columns.stream().map(Column::name).collect(Collectors.joining(", "));
         String parameters = String.join(", ", Collections.nCopies(columns.size(), "?"));
         sql = "INSERT INTO " + table + " (" + names + ") VALUES (" + parameters + ")";
@@ -109,7 +111,7 @@ enum ClickHouseInsert {
     }
 
     private static OffsetDateTime timestamp(Instant time) {
-        // JDBC 0.9 serializes Timestamp through the JVM's local timezone.
+        // Timestamp는 JVM의 로컬 시간대를 거치므로 UTC 오프셋을 명시해 전달한다.
         return time == null ? null : time.atOffset(ZoneOffset.UTC);
     }
 }

@@ -5,34 +5,21 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Properties;
 import java.util.concurrent.ScheduledFuture;
+import lombok.extern.slf4j.Slf4j;
 import org.apache.flink.api.common.functions.OpenContext;
 import org.apache.flink.api.common.operators.ProcessingTimeService;
-import org.apache.flink.streaming.api.operators.StreamingRuntimeContext;
-import org.apache.flink.streaming.api.checkpoint.CheckpointedFunction;
+import org.apache.flink.metrics.Counter;
 import org.apache.flink.runtime.state.FunctionInitializationContext;
 import org.apache.flink.runtime.state.FunctionSnapshotContext;
+import org.apache.flink.streaming.api.checkpoint.CheckpointedFunction;
 import org.apache.flink.streaming.api.functions.sink.legacy.RichSinkFunction;
-import lombok.extern.slf4j.Slf4j;
+import org.apache.flink.streaming.api.operators.StreamingRuntimeContext;
 
-/**
- * ClickHouse 배치 INSERT 싱크.
- *
- * 이 싱크는 exactly-once 가 아니다. ClickHouse 는 체크포인트에 걸친 트랜잭션을 지원하지
- * 않아 2PC 를 못 한다. 복구하면 마지막 체크포인트 이후에 쓴 행이 다시 쓰인다.
- *
- * 그 중복은 ReplacingMergeTree 가 (vehicle_id, boot_id, seq) 기준으로 흡수한다. 다만
- * 머지가 돌 때 지우므로 중복이 사라지는 시점이 쓰기가 아니라 읽기다. 그래서 질의는
- * FINAL 이 박힌 뷰를 봐야 한다.
- *
- * 앞단의 dedup 이 이걸 못 막는 이유는, 복구할 때 dedup 상태도 같이 되감겨서 다시 흘러온
- * 레코드를 처음 보는 것으로 통과시키기 때문이다. 두 장치가 서로 다른 구멍을 막는다.
- *
- * 배치로 넣는 이유는 ClickHouse 가 작은 INSERT 를 싫어해서다 — 파트가 폭증해 머지가
- * 못 따라간다. 배치가 차거나 첫 행의 대기 시간이 500ms에 도달하면 쓴다.
- * 체크포인트에서도 남은 행을 동기적으로 쓴다.
- */
+/** 작은 INSERT가 쌓이지 않도록 행을 모아 ClickHouse 테이블별로 한 번씩 쓴다. */
 @Slf4j
 public class ClickHouseSink extends RichSinkFunction<Decoded> implements CheckpointedFunction {
 
@@ -45,16 +32,17 @@ public class ClickHouseSink extends RichSinkFunction<Decoded> implements Checkpo
     private final int batchSize;
 
     private enum Flush { batch, timer, checkpoint, close }
-    private record Writes(org.apache.flink.metrics.Counter rows, org.apache.flink.metrics.Counter calls,
-                          org.apache.flink.metrics.Counter nanos, org.apache.flink.metrics.Counter errors) {}
-    private transient java.util.EnumMap<Flush, Writes> writes;
+    private record Writes(Counter rows, Counter calls, Counter nanos, Counter errors) {}
+    private transient EnumMap<Flush, Writes> writes;
     private transient Connection conn;
-    private transient List<Decoded> buffer;
+    private transient EnumMap<Decoded.Kind, List<Decoded>> batches;
+    private transient int bufferedRows;
     private transient ProcessingTimeService clock;
     private transient ScheduledFuture<?> flushTimer;
     private transient long flushDeadline;
 
     public ClickHouseSink(String url, String user, String password, int batchSize) {
+        if (batchSize <= 0) throw new IllegalArgumentException("batch-size는 0보다 커야 한다: " + batchSize);
         this.url = url;
         this.user = user;
         this.password = password;
@@ -64,35 +52,45 @@ public class ClickHouseSink extends RichSinkFunction<Decoded> implements Checkpo
     @Override
     public void open(OpenContext ctx) throws Exception {
         clock = ((StreamingRuntimeContext) getRuntimeContext()).getProcessingTimeService();
-        buffer = new ArrayList<>(batchSize);
-        writes = new java.util.EnumMap<>(Flush.class);
+        batches = new EnumMap<>(Decoded.Kind.class);
+        for (Decoded.Kind kind : Decoded.Kind.values()) {
+            batches.put(kind, new ArrayList<>());
+        }
+        bufferedRows = 0;
+        writes = new EnumMap<>(Flush.class);
         for (Flush reason : Flush.values()) {
             var g = getRuntimeContext().getMetricGroup().addGroup("insert").addGroup("reason", reason.name());
             writes.put(reason, new Writes(g.counter("rows"), g.counter("calls"), g.counter("nanos"), g.counter("errors")));
         }
-        // Each Flink job has its own classloader; DriverManager's global registry can
-        // retain a driver from a previous deployment and hide it from this job.
-        var properties = new java.util.Properties();
+        conn = connect();
+        conn.setAutoCommit(true);
+        log.info("ClickHouse 연결 완료");
+    }
+
+    private Connection connect() throws SQLException {
+        var properties = new Properties();
         properties.setProperty("user", user);
         properties.setProperty("password", password);
-        // Preserve Float64 bits; VALUES text parsing rounds some sensor values.
-        // ClickHouseInsert binds every physical column for this driver's binary writer.
+        // 센서의 Float64 값이 VALUES 문자열을 거치며 반올림되지 않도록 이진 형식으로 보낸다.
         properties.setProperty("beta.row_binary_for_simple_insert", "true");
-        conn = new com.clickhouse.jdbc.ClickHouseDriver().connect(url, properties);
-        if (conn == null) throw new SQLException("Unsupported ClickHouse JDBC URL: " + url);
-        conn.setAutoCommit(true);
-        log.info("ClickHouse 연결: {}", url);
+        // DriverManager에는 이전 배포의 클래스 로더가 등록한 드라이버가 남아 있을 수 있다.
+        var connection = new com.clickhouse.jdbc.ClickHouseDriver().connect(url, properties);
+        if (connection == null) throw new SQLException("지원하지 않는 ClickHouse JDBC URL");
+        return connection;
     }
 
     @Override
     public void invoke(Decoded value, Context context) throws Exception {
-        buffer.add(value);
-        if (buffer.size() >= batchSize) {
+        // 입력 시 한 번만 분류한다. 배치 크기와 대기 시간은 세 테이블이 공유한다.
+        batches.get(value.kind()).add(value);
+        bufferedRows++;
+        if (bufferedRows >= batchSize) {
             flush(Flush.batch);
-        } else if (buffer.size() == 1) {
+        } else if (bufferedRows == 1) {
+            // 새 행이 도착해도 첫 행의 500ms 마감 시각을 미루지 않는다.
             flushDeadline = clock.getCurrentProcessingTime() + MAX_BATCH_WAIT_MS;
             flushTimer = clock.registerTimer(flushDeadline, timestamp -> {
-                // A cancelled timer may already be queued in the operator mailbox.
+                // 취소 전에 이미 연산자 큐에 들어간 타이머가 다음 배치를 비우지 않도록 한다.
                 if (flushTimer != null && timestamp == flushDeadline) {
                     flush(Flush.timer);
                 }
@@ -100,17 +98,16 @@ public class ClickHouseSink extends RichSinkFunction<Decoded> implements Checkpo
         }
     }
 
-    /** 체크포인트를 찍기 직전에 불린다. */
     @Override
     public void snapshotState(FunctionSnapshotContext context) throws Exception {
-        // 여기서 비운다. 안 비우면 버퍼에 남은 것이 다음 체크포인트로 밀리고,
-        // 그만큼 복구할 때 다시 흘려야 할 구간이 커진다.
+        // 버퍼는 체크포인트에 포함되지 않는다. 쓰기 실패를 전파해야 미저장 행을 건너뛰지 않는다.
         flush(Flush.checkpoint);
     }
 
     @Override
     public void initializeState(FunctionInitializationContext context) {
-        // 상태를 들지 않는다 — 버퍼는 체크포인트마다 비워지고, 재생은 소스가 담당한다.
+        // 복구 시 소스와 중복 제거 상태가 함께 되돌아가므로 이미 쓴 행도 다시 들어올 수 있다.
+        // 조회용 FINAL 뷰가 (vehicle_id, boot_id, seq)가 같은 행을 하나로 합친다.
     }
 
     @Override
@@ -129,17 +126,15 @@ public class ClickHouseSink extends RichSinkFunction<Decoded> implements Checkpo
             flushTimer.cancel(false);
             flushTimer = null;
         }
-        if (buffer.isEmpty()) {
-            return;
+        if (bufferedRows == 0) return;
+        for (var batch : batches.entrySet()) {
+            List<Decoded> rows = batch.getValue();
+            if (rows.isEmpty()) continue;
+            insert(batch.getKey(), rows, writes.get(reason));
+            // 뒤 테이블에서 실패해도 close()에서 성공한 배치를 다시 쓰지 않는다.
+            bufferedRows -= rows.size();
+            rows.clear();
         }
-        // 한 스트림에 신호·객체 메타데이터·세그먼트가 섞여 오므로 종류별로 갈라 각 테이블에 넣는다.
-        for (Decoded.Kind kind : Decoded.Kind.values()) {
-            List<Decoded> rows = buffer.stream().filter(d -> d.kind() == kind).toList();
-            if (!rows.isEmpty()) {
-                insert(kind, rows, writes.get(reason));
-            }
-        }
-        buffer.clear();
     }
 
     private void insert(Decoded.Kind kind, List<Decoded> rows, Writes metrics) throws SQLException {

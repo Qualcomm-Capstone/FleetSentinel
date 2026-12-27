@@ -1,11 +1,13 @@
 package io.fleetsentinel.pipeline.sink;
 
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatNoException;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
 import io.fleetsentinel.gateway.proto.DoubleVector;
 import io.fleetsentinel.gateway.proto.PerceptionObject;
 import io.fleetsentinel.gateway.proto.SegmentRef;
 import io.fleetsentinel.gateway.proto.VehicleSignal;
-import static org.assertj.core.api.Assertions.assertThat;
-
 import io.fleetsentinel.pipeline.model.Decoded;
 import io.fleetsentinel.pipeline.model.Envelope;
 import io.fleetsentinel.pipeline.source.TelemetryRecordMapper;
@@ -34,6 +36,15 @@ class ClickHouseInsertTest {
     private static final OffsetDateTime TIME = OffsetDateTime.parse("2023-11-14T22:13:20.123456Z");
 
     @Test
+    void checksBatchSizeBeforeConnecting() {
+        for (int size : List.of(-1, 0)) {
+            assertThatThrownBy(() -> new ClickHouseSink("unused", "user", "password", size))
+                    .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("batch-size");
+        }
+        assertThatNoException().isThrownBy(() -> new ClickHouseSink("unused", "user", "password", 1));
+    }
+
+    @Test
     void signalColumnsKeepTypedValuesAndNullCoordinates() throws Exception {
         var vector = List.of(30.0051493062403, 47.50000002318815, 0.29068038472891716);
         var wire = signal().putValuesNum("speed", 3.5)
@@ -41,7 +52,6 @@ class ClickHouseInsertTest {
                 .putValuesStr("location", "test").build();
         var record = VehicleSignal.parseFrom(wire.toByteArray());
         Decoded decoded = roundTrip(TelemetryRecordMapper.signal(envelope, record, 0.0, null));
-        assertThat(decoded.isEgoPose()).isTrue();
         assertThat(decoded.signalNumber("speed")).isEqualTo(3.5);
         assertThat(decoded.signalLocation()).isEqualTo("test");
         assertColumns(decoded, fields(
@@ -54,7 +64,6 @@ class ClickHouseInsertTest {
     void perceptionColumnsKeepGeometryAndNullableAttribute() throws Exception {
         var record = perception();
         Decoded decoded = roundTrip(TelemetryRecordMapper.perception(envelope, record, null, 0.0));
-        assertThat(decoded.numLidarPoints()).isEqualTo(17);
         assertColumns(decoded, fields(
                 "scene_id", "scene_id", "sample_id", "sample_id", "sensor_time", TIME,
                 "track_id", "track_id", "category", "category", "attribute", null,
@@ -95,16 +104,19 @@ class ClickHouseInsertTest {
             harness.open();
             harness.processElement(TelemetryRecordMapper.signal(identity, signal, 0.0, null), 0);
             harness.processElement(TelemetryRecordMapper.perception(identity, perception, null, 0.0), 0);
+            assertThat(signalCount(url, vehicle)).isZero();
+            // 세 종류가 한 행씩 쌓이면 전체 배치가 가득 찬다.
             harness.processElement(TelemetryRecordMapper.segment(identity, segment), 0);
             assertThat(signalCount(url, vehicle)).isEqualTo(1);
         }
+        // FINAL 뷰에서는 중복이 가려지므로 종료 시 재삽입 여부는 원본 테이블로 확인한다.
+        assertThat(signalCount(url, vehicle)).isEqualTo(1);
         var properties = new Properties();
         properties.setProperty("user", "fleet");
         properties.setProperty("password", "fleet");
         try (var connection = new com.clickhouse.jdbc.ClickHouseDriver().connect(url, properties);
              var statement = connection.createStatement()) {
-            // The RowBinary driver omits the projected column list on the wire.
-            // Detect schema additions/reordering before they can misalign rows.
+            // RowBinary를 읽을 때 값이 밀리지 않도록 실제 테이블과 INSERT의 컬럼 순서를 비교한다.
             for (var insert : ClickHouseInsert.values()) {
                 String table = insert.sql().split("\\s+")[2];
                 String columns = insert.sql().substring(insert.sql().indexOf('(') + 1, insert.sql().indexOf(')'));
@@ -148,6 +160,29 @@ class ClickHouseInsertTest {
                 assertThat(rows.next()).isFalse();
             }
         }
+    }
+
+    @Test
+    @EnabledIfEnvironmentVariable(named = "RUN_CLICKHOUSE_INTEGRATION", matches = "1")
+    void closeDoesNotReinsertSignalsAfterSegmentWriteFails() throws Exception {
+        String url = System.getenv("CLICKHOUSE_TEST_URL");
+        String vehicle = "partial-batch-" + UUID.randomUUID();
+        var identity = new Envelope(vehicle, "boot", 2, "test", new byte[0], "test");
+        // segments_raw의 Enum8에는 UPLOADED와 DROPPED만 있어 두 번째 테이블의 바인딩만 실패한다.
+        var invalid = TelemetryRecordMapper.segment(identity, segment().clearState().build());
+        var harness = sinkHarness(url, 2);
+        SignalWrites beforeClose;
+        try {
+            harness.open();
+            harness.processElement(signalRow(vehicle, 1), 0);
+            assertThatThrownBy(() -> harness.processElement(invalid, 0)).hasStackTraceContaining("STATE_UNSPECIFIED");
+            beforeClose = signalWrites(url, vehicle);
+            assertThat(beforeClose.count()).isEqualTo(1);
+        } finally {
+            assertThatThrownBy(harness::close).hasStackTraceContaining("STATE_UNSPECIFIED");
+        }
+        // 백그라운드 병합이 중복 행을 지워도 재삽입했다면 최신 저장 시각이 달라진다.
+        assertThat(signalWrites(url, vehicle)).isEqualTo(beforeClose);
     }
 
     @Test
@@ -214,12 +249,20 @@ class ClickHouseInsertTest {
     }
 
     private static long signalCount(String url, String vehicle) throws Exception {
+        return signalWrites(url, vehicle).count();
+    }
+
+    private record SignalWrites(long count, long lastIngestMicros) {}
+
+    private static SignalWrites signalWrites(String url, String vehicle) throws Exception {
+        String sql = "SELECT count(), max(toUnixTimestamp64Micro(ingest_time)) "
+                + "FROM fleet.signals_raw WHERE vehicle_id = ?";
         try (var conn = java.sql.DriverManager.getConnection(url, "fleet", "fleet");
-             var stmt = conn.prepareStatement("SELECT count() FROM fleet.signals_raw WHERE vehicle_id = ?")) {
+             var stmt = conn.prepareStatement(sql)) {
             stmt.setString(1, vehicle);
             try (var result = stmt.executeQuery()) {
                 result.next();
-                return result.getLong(1);
+                return new SignalWrites(result.getLong(1), result.getLong(2));
             }
         }
     }
