@@ -1,8 +1,8 @@
 # FleetSentinel — 로컬 인프라 오케스트레이션
 # 인프라 검증: make up → make topics → make smoke
 #
-# 신호·객체 메타데이터 경로는 차량(WAL) → gRPC 게이트웨이 → Kafka 까지 이어져 있다:
-#   make up → make topics → make certs → make gateway → make ship
+# 차량 → EMQX → 수집 서버 → Kafka
+#   make up → make topics → make mqtt-broker → make ingestion
 # MQTT 회귀 검증: make mqtt-test → make mqtt-integration-test
 # 설계 = docs/sdd.md
 SIM_PYTHON := simulation/.venv/bin/python
@@ -62,15 +62,14 @@ simulator-ingest: webots-ingest ## 기본 Webots 신호를 MQTT로 수집
 simulator-test: webots-test webots-native-test ## Webots 단위 검증 및 실제 12센서/MCAP 검증
 simulator-viewer: ## 완료한 Webots MCAP를 브라우저 재생용으로 준비
 	$(SIM_PYTHON) simulation/scripts/prepare_webots_viewer.py --state-dir $(WEBOTS_STATE)
-.PHONY: signaling-build live-routing-test
-signaling-build: ## Spring WebRTC 시그널링 서버 빌드
-	$(GRADLE) :service-signaling:bootJar
-
-live-routing-test: signaling-build ## 합성 영상으로 P2P, TURN 및 MediaMTX 전환 검증
+.PHONY: live-routing-test live-upload-test
+live-routing-test: api-build ## 합성 영상으로 P2P, TURN 및 MediaMTX 전환 검증
 	RUN_LIVE_ROUTING=1 $(SIM_PYTHON) -m pytest -q --tb=short edge/tests/test_live_routing.py
 
-simulator-live: ingestion-build signaling-build ## Webots 카메라 → WebRTC 라이브·원본 저장 데모 (Node 22.12+)
-	$(GRADLE) :service-clip-upload:bootJar
+live-upload-test: api-build ## 라이브 구간 저장 요청부터 MCAP 검증 및 Kafka 발행까지 (로컬 MinIO 이미지 필요)
+	RUN_LIVE_UPLOAD=1 $(SIM_PYTHON) -m pytest -q --tb=short edge/tests/test_live_upload.py
+
+simulator-live: ingestion-build api-build ## Webots 카메라 → WebRTC 라이브·원본 저장 데모 (Node 22.12+)
 	$(SIM_PYTHON) simulation/scripts/live_demo.py --node $(NODE)
 
 .PHONY: fleet-plan fleet-replay
@@ -81,7 +80,7 @@ fleet-replay: ## 기존 MQTT 브로커/bridge로 소규모 차량 재생 (차량
 	$(SIM_PYTHON) simulation/scripts/replay_fleet.py --policy simulation/fleet-policy.example.json --pki ./mqtt-pki $(FLEET_ARGS)
 
 .PHONY: help up down restart ps logs topics smoke clean pull config ha-demo \
-        certs gateway gateway-test ship ship-impersonate \
+        certs clip-storage backend-test \
         mcap ch-schema ch-backfill-operations flink-build flink-submit flink-test k8s-render \
         api api-build dashboard
 
@@ -98,10 +97,10 @@ up: ## 스택 기동 (헬시까지 대기)
 	@$(COMPOSE) up -d --wait; rc=$$?; $(COMPOSE) ps; exit $$rc
 
 down: ## 스택 종료 (볼륨 유지)
-	$(COMPOSE) --profile sql --profile mqtt down
+	$(COMPOSE) --profile sql --profile mqtt --profile clips down
 
 clean: ## 스택 종료 + 볼륨/데이터 삭제
-	$(COMPOSE) --profile sql --profile mqtt down -v
+	$(COMPOSE) --profile sql --profile mqtt --profile clips down -v
 
 restart: down up ## 재기동
 
@@ -120,17 +119,18 @@ smoke: ## 인프라 수용 스모크 테스트 (전 서비스 healthy + 토픽 +
 ha-demo: ## Kafka HA broker-kill 데모 (ADR-009, 별도 토픽 사용)
 	bash scripts/ha-demo.sh
 
-# ── 수집 게이트웨이 ────────────────────────────────────────────────────────
-# 개발용 사설 PKI다. 공개 CA는 vehicle-0042 같은 이름을 발급해주지 않는다(SDD S-9).
-# 제조 프로비저닝·로테이션·폐기는 스코프 밖 — SDD L-7.
+# 로컬 MinIO HTTPS 및 MQTT 인증서는 별도 CA를 쓴다.
 PKI ?= ./pki
 MQTT_PKI ?= ./mqtt-pki
 JAVA21 ?= $(shell /usr/libexec/java_home -v 21 2>/dev/null)
 JAVA21_BIN = $(if $(JAVA21),$(JAVA21)/bin/java,java)
 GRADLE := ./backend/gradlew -p backend --console=plain
 
-certs: ## 개발용 사설 CA + 차량 인증서 발급 (pki/)
-	PKI_DIR=$(PKI) bash scripts/gen-certs.sh vehicle-0001 vehicle-0002
+certs: ## MinIO HTTPS 개발용 CA와 서버 인증서 발급 (pki/)
+	PKI_DIR=$(PKI) bash scripts/gen-certs.sh
+
+clip-storage: ## make certs 실행 후 로컬 PostgreSQL과 MinIO HTTPS 프록시 기동
+	$(COMPOSE) --profile clips up -d --wait postgres minio-tls
 
 .PHONY: ingestion-build ingestion
 ingestion-build: ## Spring 텔레메트리 수집 서버 빌드
@@ -139,13 +139,8 @@ ingestion-build: ## Spring 텔레메트리 수집 서버 빌드
 ingestion: ingestion-build ## MQTT_PKI와 KAFKA_BOOTSTRAP으로 수집 서버 실행
 	"$(JAVA21_BIN)" -jar backend/service-telemetry-ingestion/build/libs/service-telemetry-ingestion-0.1.0.jar
 
-gateway-test: ## 게이트웨이 테스트 — 단위 + 통합 (임베디드 Kafka로 mTLS·사칭 차단까지)
-	$(GRADLE) :service-clip-upload:check
-
-gateway: ## 게이트웨이 기동 (MQTT 클립 제어 · gRPC 9090 · 관리 HTTP 8082)
-	$(GRADLE) :service-clip-upload:bootJar
-	$(ENV_RUN) "FLEETSENTINEL_PKI=$(PKI)" "MQTT_PKI=$(MQTT_PKI)" \
-	  SPRING_PROFILES_ACTIVE=local -- "$(JAVA21_BIN)" -jar backend/service-clip-upload/build/libs/service-clip-upload-0.1.0.jar
+backend-test: ## Spring API와 MQTT 수집 서버 단위·통합 테스트 (Docker 필요)
+	$(GRADLE) :service-api:check :service-telemetry-ingestion:check
 
 .PHONY: mqtt-broker
 mqtt-broker: ## 개발용 mTLS 인증서로 로컬 EMQX 기동
@@ -155,10 +150,6 @@ mqtt-broker: ## 개발용 mTLS 인증서로 로컬 EMQX 기동
 	  [[ "$$MQTT_BROKER_PKI" = /* ]] || MQTT_BROKER_PKI="$$PWD/$$MQTT_BROKER_PKI"; \
 	  bash scripts/prepare-mqtt-broker-pki.sh "$$MQTT_PKI" "$$MQTT_BROKER_PKI"; \
 	  $(COMPOSE) --profile mqtt up -d --wait mqtt'
-
-ship: ## nuScenes 신호·객체 메타데이터 → WAL → 게이트웨이 → Kafka 종단 재생
-	cd simulation && .venv/bin/python scripts/ship_to_gateway.py \
-	  --dataroot ../data/nuscenes --pki ../$(PKI) --vehicle vehicle-0001 --scenes 2
 
 mcap: ## nuScenes 장면 → MCAP 클립 변환 (중량 경로 입력)
 	cd simulation && .venv/bin/python scripts/convert_scenes.py \
@@ -214,7 +205,7 @@ api-build: ## API JAR 빌드
 	$(GRADLE) :service-api:bootJar
 	@ls -la backend/service-api/build/libs/service-api-0.1.0.jar
 
-api: api-build ## API 기동 (:8080) — ClickHouse 질의 + telemetry/alert SSE
+api: api-build ## 관제 API 기동 (8080, 라이브·클립은 설정으로 활성화)
 	$(ENV_RUN) -- "$(JAVA21_BIN)" -jar backend/service-api/build/libs/service-api-0.1.0.jar
 
 dashboard: ## 대시보드를 **실 API** 로 띄운다 (VITE_API 없으면 목업)
@@ -224,15 +215,7 @@ k8s-render: ## k8s 매니페스트 렌더 (적용은 하지 않는다)
 	@kubectl kustomize k8s/overlays/local | grep -c '^kind:' | \
 	  xargs -I{} echo "{}개 리소스 렌더 OK — 실제 클러스터 검증은 안 했다(문법까지다)"
 
-ship-impersonate: ## 사칭 시도 — PERMISSION_DENIED로 끊겨야 정상 (SDD S-9)
-	@# 거절이 곧 성공이다. 재생기는 끊기면 1을 돌려주므로 여기서 뒤집는다 —
-	@# 통과해버리면 그때가 실패다.
-	@cd simulation && .venv/bin/python scripts/ship_to_gateway.py \
-	  --dataroot ../data/nuscenes --pki ../$(PKI) \
-	  --vehicle vehicle-0001 --claim vehicle-0002 --scenes 1 2>&1 \
-	  | tee /dev/stderr | grep -q "PERMISSION_DENIED" \
-	  && echo "✅ 사칭이 차단됐다" \
-	  || { echo "❌ 사칭이 통과했다 — 신원 바인딩이 깨졌다"; exit 1; }
 .PHONY: live-camera-unit
-live-camera-unit: ## 라이브 세션·키프레임·원본 업로드 우선순위 검증
-	$(SIM_PYTHON) -m pytest -q simulation/tests/test_live_sessions.py simulation/tests/test_live_control.py edge/tests/test_live_media.py edge/tests/test_live_codec.py edge/tests/test_live_rate.py edge/tests/test_live_priority.py edge/tests/test_raw_exports.py edge/tests/test_incident_budget.py edge/tests/test_live_recording_recovery.py
+live-camera-unit: ## 라이브 API·시그널링·차량 영상 처리 단위 테스트
+	$(GRADLE) :module-live-control:test
+	$(SIM_PYTHON) -m pytest -q edge/tests/test_live_media.py edge/tests/test_live_codec.py edge/tests/test_live_rate.py edge/tests/test_live_priority.py edge/tests/test_raw_exports.py edge/tests/test_incident_budget.py edge/tests/test_live_recording_recovery.py
