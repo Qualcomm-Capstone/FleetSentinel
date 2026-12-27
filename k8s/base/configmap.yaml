@@ -18,7 +18,7 @@ data:
   MINIO_BUCKET_RAW: fleet-raw
   CLICKHOUSE_HTTP_URL: http://clickhouse:8123/
   CLICKHOUSE_URL: jdbc:ch://clickhouse:8123/fleet
-  CLIP_MQTT_URI: ssl://mqtt:8883
+  MQTT_URI: ssl://mqtt:8883
   CLIP_DB_URL: jdbc:postgresql://postgres:5432/fleetsentinel
   # Flink 체크포인트. **버킷 루트를 쓰면 안 된다** — Flink 가
   # "Cannot use the root directory for checkpoints" 로 거절한다.

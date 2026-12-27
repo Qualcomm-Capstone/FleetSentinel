@@ -4,6 +4,12 @@ namespace: fleetsentinel
 resources:
   - ../local
 patches:
+  # 이 구성에는 ClickHouse가 없어 관제 알림 적재를 중지한다. 클립 발행은 계속한다.
+  - target: {kind: Deployment, name: "gateway(-secondary)?"}
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/args
+        value: ["--spring.kafka.listener.auto-startup=false"]
   - target: {kind: ConfigMap, name: fleet-config}
     patch: |-
       - op: replace

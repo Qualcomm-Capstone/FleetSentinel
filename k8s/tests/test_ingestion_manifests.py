@@ -13,7 +13,9 @@ def resources():
     assert result.returncode == 0, result.stderr
     return {(r['kind'], r['metadata']['name']): r for r in yaml.safe_load_all(result.stdout) if r}
 
-def test_gateways_have_distinct_certificate_identities_and_nonoverlapping_selectors(resources):
+def test_api_replicas_share_http_and_keep_distinct_clip_certificates(resources):
+    service = resources['Service', 'gateway']['spec']
+    assert {p['name']: p['port'] for p in service['ports']} == {'http': 8080, 'mgmt': 8082}
     seen = set()
     selectors = []
     for name in ('gateway', 'gateway-secondary'):
@@ -21,8 +23,15 @@ def test_gateways_have_distinct_certificate_identities_and_nonoverlapping_select
         assert d['spec']['replicas'] == 1
         assert d['spec']['strategy']['type'] == 'Recreate'
         pod = d['spec']['template']['spec']
+        assert service['selector'].items() <= d['spec']['template']['metadata']['labels'].items()
         container = pod['containers'][0]
+        assert {p['name']: p['containerPort'] for p in container['ports']} == {'http': 8080, 'mgmt': 8082}
         env = {e['name']: e for e in container['env']}
+        assert env['CLIP_UPLOADS_ENABLED']['value'] == 'true'
+        assert env['MANAGEMENT_SERVER_PORT']['value'] == '8082'
+        assert env['MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_INCLUDE']['value'] == 'readinessState,postgres'
+        assert '--spring.kafka.listener.auto-startup=false' in container['args']
+        assert {v['name'] for v in pod['volumes']} == {'mqtt-pki'}
         identity = env['CLIP_MQTT_CLIENT_ID']['value']
         assert identity not in seen
         seen.add(identity)
@@ -51,7 +60,6 @@ def test_broker_persists_sessions_and_requires_certificate_topic_identity(resour
 
 def test_presigned_https_endpoint_and_proxy_preserve_signature(resources):
     config = resources['ConfigMap', 'fleet-config']['data']
-    assert config['CLIP_MQTT_URI'] == 'ssl://mqtt:8883'
     assert config['OBJECT_STORE_PRESIGN_ENDPOINT'] == 'https://localhost:30443'
     assert resources['Service', 'minio-tls']['spec']['ports'][0]['nodePort'] == 30443
     proxy = next(v['data'] for (kind, name), v in resources.items()
@@ -61,11 +69,19 @@ def test_presigned_https_endpoint_and_proxy_preserve_signature(resources):
     assert 'ssl_certificate_key' in proxy['default.conf']
 
 def test_local_has_bridge_database_bootstrap_without_unrelated_flink_jobs(resources):
-    ingestion = resources['Deployment', 'mqtt-bridge']['spec']['template']['spec']['containers'][0]
+    pod = resources['Deployment', 'mqtt-bridge']['spec']['template']['spec']
+    ingestion = pod['containers'][0]
+    assert ingestion['ports'] == [{'name': 'metrics', 'containerPort': 9101}]
+    assert {v['secret']['secretName'] for v in pod['volumes']} == {'mqtt-bridge-pki'}
+    assert {v['name'] for v in ingestion['env']}.isdisjoint({'CLIP_DB_PASSWORD', 'MINIO_SECRET_KEY'})
     assert 'args' not in ingestion
     assert ingestion['readinessProbe']['httpGet']['path'] == '/ready'
     assert ingestion['startupProbe']['httpGet']['path'] == '/health/liveness'
-    assert any(e.get('value') == 'ssl://mqtt:8883' for e in ingestion['env'])
+    assert resources['ConfigMap', 'fleet-config']['data']['MQTT_URI'] == 'ssl://mqtt:8883'
+    for name in ('mqtt-bridge', 'gateway', 'gateway-secondary'):
+        container = resources['Deployment', name]['spec']['template']['spec']['containers'][0]
+        mqtt = next(e for e in container['env'] if e['name'] == 'MQTT_URI')
+        assert mqtt['valueFrom']['configMapKeyRef'] == {'name': 'fleet-config', 'key': 'MQTT_URI'}
     assert ('StatefulSet', 'postgres') in resources
     assert ('Job', 'minio-init') in resources
     assert ('Job', 'kafka-topics') in resources

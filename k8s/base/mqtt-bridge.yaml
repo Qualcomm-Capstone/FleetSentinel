@@ -27,7 +27,9 @@ spec:
           readinessProbe:
             httpGet: {path: /ready, port: metrics}
           env:
-            - {name: MQTT_URI, value: 'ssl://mqtt:8883'}
+            - name: MQTT_URI
+              valueFrom:
+                configMapKeyRef: {name: fleet-config, key: MQTT_URI}
             - {name: MQTT_PKI, value: /pki}
             - name: KAFKA_TOPIC_RECORDS
               valueFrom:

@@ -27,6 +27,7 @@ jobs:
           KAFKA_BOOTSTRAP: ${{ vars.KAFKA_BOOTSTRAP }}
           CLICKHOUSE_URL: ${{ vars.CLICKHOUSE_URL }}
           CLIP_DB_URL: ${{ vars.CLIP_DB_URL }}
+          MQTT_URI: ${{ vars.MQTT_URI || vars.CLIP_MQTT_URI }}
           CLIP_MQTT_URI: ${{ vars.CLIP_MQTT_URI }}
           ODD_BOUNDS: ${{ vars.ODD_BOUNDS }}
           OBJECT_STORE_BUCKET: ${{ vars.OBJECT_STORE_BUCKET }}
@@ -39,7 +40,7 @@ jobs:
         run: |
           set -euo pipefail
           missing=()
-          for key in KAFKA_BOOTSTRAP CLICKHOUSE_URL CLIP_DB_URL CLIP_MQTT_URI ODD_BOUNDS \
+          for key in KAFKA_BOOTSTRAP CLICKHOUSE_URL CLIP_DB_URL MQTT_URI ODD_BOUNDS \
                      OBJECT_STORE_BUCKET OBJECT_STORE_REGION CLICKHOUSE_USER \
                      CLICKHOUSE_PASSWORD CLIP_DB_USERNAME CLIP_DB_PASSWORD; do
             if [[ -z "${!key//[[:space:]]/}" ]]; then missing+=("$key"); fi
@@ -48,7 +49,7 @@ jobs:
             printf '::error::Missing cloud configuration: %s\n' "${missing[*]}"
             exit 1
           fi
-          for key in KAFKA_BOOTSTRAP CLICKHOUSE_URL CLIP_DB_URL CLIP_MQTT_URI OBJECT_STORE_PRESIGN_ENDPOINT; do
+          for key in KAFKA_BOOTSTRAP CLICKHOUSE_URL CLIP_DB_URL MQTT_URI CLIP_MQTT_URI OBJECT_STORE_PRESIGN_ENDPOINT; do
             if [[ "${!key}" =~ (^|[/,:@[:space:]])(localhost|127\.[0-9.]+|0\.0\.0\.0|\[::1\])([:/,]|$) ]]; then
               printf '::error::Cloud endpoint uses a local address: %s\n' "$key"
               exit 1

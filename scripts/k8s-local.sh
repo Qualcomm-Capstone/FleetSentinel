@@ -39,7 +39,7 @@ if [ ! -e "$state/mqtt-pki" ]; then
   bash scripts/gen-mqtt-certs.sh "$state/mqtt-pki" vehicle-0001 vehicle-0002
 fi
 if [ ! -e "$state/pki" ]; then
-  PKI_DIR="$state/pki" bash scripts/gen-certs.sh vehicle-0001 vehicle-0002
+  PKI_DIR="$state/pki" bash scripts/gen-certs.sh
 fi
 for certificate in "$state/mqtt-pki/server.crt" "$state/mqtt-pki/clip-service.crt" \
                    "$state/mqtt-pki/clip-service-2.crt" "$state/pki/server/server.crt"; do
@@ -47,8 +47,8 @@ for certificate in "$state/mqtt-pki/server.crt" "$state/mqtt-pki/clip-service.cr
     echo 'Local certificate expired; renew the local PKI before applying.' >&2; exit 1;
   }
 done
-./backend/gradlew -p backend :service-clip-upload:bootJar :service-telemetry-ingestion:bootJar --console=plain
-docker build -t fleetsentinel/gateway:0.1.0 backend/service-clip-upload
+./backend/gradlew -p backend :service-api:bootJar :service-telemetry-ingestion:bootJar --console=plain
+docker build -t fleetsentinel/gateway:0.1.0 backend/service-api
 docker build -f backend/service-telemetry-ingestion/Dockerfile -t fleetsentinel/mqtt-bridge:0.1.0 backend/service-telemetry-ingestion/build/libs
 "$kind_bin" load docker-image --name "$cluster" fleetsentinel/gateway:0.1.0 fleetsentinel/mqtt-bridge:0.1.0
 # Reuse available local images; missing images are pulled by Kubernetes.
@@ -59,8 +59,6 @@ for image in emqx:5.8.8 nginx:1.30.6-alpine postgres:17.11-alpine \
   fi
 done
 "${k[@]}" apply -f k8s/base/namespace.yaml
-secret gateway-pki --from-file=ca.crt="$state/pki/ca/ca.crt" \
-  --from-file=server.crt="$state/pki/server/server.crt" --from-file=server.key="$state/pki/server/server.key"
 secret object-server-pki --from-file=tls.crt="$state/pki/server/server.crt" --from-file=tls.key="$state/pki/server/server.key"
 secret mqtt-server-pki --from-file=ca.crt="$state/mqtt-pki/ca.crt" \
   --from-file=server.crt="$state/mqtt-pki/server.crt" --from-file=server.key="$state/mqtt-pki/server.key"
