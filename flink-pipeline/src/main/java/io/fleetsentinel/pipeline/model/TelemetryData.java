@@ -84,6 +84,7 @@ public sealed interface TelemetryData extends Serializable {
         private final Map<String, String> calibration;
 
         public Decoded.Kind kind() { return Decoded.Kind.SEGMENT; }
+        // 클립은 업로드 시각과 무관하게 녹화 시작 시각의 데이터로 조회한다.
         public Instant eventTime() { return start; }
     }
 }

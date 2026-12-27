@@ -46,6 +46,43 @@ class EnvelopeDeserializerTest {
         });
     }
 
+    @Test
+    void missingFormatIsLeftForDecodeButAmbiguousHeadersAreRejectedAtSource() {
+        var missing = record(0, "SIGNAL", "status");
+        missing.headers().remove("payload_format");
+        var duplicate = record(1, "SIGNAL", "status");
+        duplicate.headers().add("payload_format", "protobuf-v1".getBytes(UTF_8));
+        var nullValue = record(2, "SIGNAL", "status");
+        nullValue.headers().remove("payload_format").add("payload_format", null);
+
+        var storage = collect(new EnvelopeDeserializer(), List.of(missing, duplicate, nullValue));
+        assertThat(storage.get(0).validationError()).isNull();
+        assertThat(storage.get(0).protobufTelemetry()).isFalse();
+        assertThat(storage.subList(1, 3)).allSatisfy(envelope -> {
+            assertThat(envelope.validationError()).isEqualTo("ambiguous payload format");
+            assertThat(envelope.vehicleId()).isNull();
+        });
+    }
+
+    @Test
+    void onlyAnAbsentOriginCanBeTreatedAsAnOrdinaryRecord() {
+        var ordinary = record(0, "SEGMENT_REF", null);
+        var nullOrigin = record(1, "SEGMENT_REF", null);
+        nullOrigin.headers().add("producer_origin", null);
+        var duplicate = record(0, "SEGMENT_REF", null);
+        duplicate.headers().remove("boot_id").add("boot_id", "clip-one".getBytes(UTF_8));
+        duplicate.headers().add("producer_origin", "clip-upload".getBytes(UTF_8))
+                .add("producer_origin", "clip-upload".getBytes(UTF_8));
+
+        var storage = collect(new EnvelopeDeserializer(), List.of(ordinary, nullOrigin, duplicate));
+        assertThat(storage.get(0).validationError()).isNull();
+        assertThat(storage.get(0).serverClipReference()).isFalse();
+        assertThat(storage.subList(1, 3)).allSatisfy(envelope -> {
+            assertThat(envelope.validationError()).isEqualTo("ambiguous producer origin");
+            assertThat(envelope.vehicleId()).isNull();
+        });
+    }
+
     private static List<Envelope> collect(EnvelopeDeserializer reader, List<ConsumerRecord<byte[], byte[]>> inputs) {
         var records = new ArrayList<Envelope>();
         var collector = new ListCollector<>(records);
@@ -54,7 +91,7 @@ class EnvelopeDeserializerTest {
     }
 
     private static ConsumerRecord<byte[], byte[]> record(long offset, String kind, String stream) {
-        // Deliberately invalid Protobuf. Routing must use only Kafka headers.
+        // 잘못된 Protobuf를 넣어도 Kafka 헤더만으로 경보 입력을 선별할 수 있어야 한다.
         var record = new ConsumerRecord<>("telemetry.records", 0, offset, "v1".getBytes(UTF_8),
                 new byte[]{0x0a, 0x7f});
         var headers = record.headers();

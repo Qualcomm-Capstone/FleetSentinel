@@ -4,8 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.fleetsentinel.gateway.proto.DlqEnvelope;
 import io.fleetsentinel.gateway.proto.VehicleSignal;
-import io.fleetsentinel.pipeline.model.Decoded;
 import io.fleetsentinel.pipeline.dedup.DedupFunction;
+import io.fleetsentinel.pipeline.model.Decoded;
 import io.fleetsentinel.pipeline.model.DlqRecord;
 import io.fleetsentinel.pipeline.model.Envelope;
 import io.fleetsentinel.pipeline.transform.DecodeFunction;
@@ -13,13 +13,13 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import org.apache.flink.api.common.functions.util.ListCollector;
 import org.apache.flink.api.common.typeinfo.Types;
 import org.apache.flink.streaming.api.operators.KeyedProcessOperator;
 import org.apache.flink.streaming.api.operators.ProcessOperator;
 import org.apache.flink.streaming.runtime.streamrecord.StreamRecord;
 import org.apache.flink.streaming.util.KeyedOneInputStreamOperatorTestHarness;
 import org.apache.flink.streaming.util.OneInputStreamOperatorTestHarness;
-import org.apache.flink.util.Collector;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.jupiter.api.Test;
 
@@ -33,6 +33,13 @@ class DlqSerializationTest {
         record.headers().add("binary", new byte[]{0, -1, 5});
         record.headers().add("binary", null);
         return record;
+    }
+
+    static Envelope deserialize(ConsumerRecord<byte[], byte[]> input) {
+        var envelopes = new ArrayList<Envelope>();
+        new EnvelopeDeserializer().deserialize(input, new ListCollector<>(envelopes));
+        assertThat(envelopes).hasSize(1);
+        return envelopes.get(0);
     }
 
     static DlqEnvelope read(DlqRecord failure) throws Exception {
@@ -51,6 +58,7 @@ class DlqSerializationTest {
             var failure = failures.peek().getValue();
             var wire = read(failure);
             assertThat(wire.getFormatVersion()).isEqualTo(3);
+            assertThat(wire.getAttempt()).isEqualTo(1);
             assertThat(wire.getOriginalPayload().toByteArray()).isEqualTo(payload);
             assertThat(wire.getSourceKey().toByteArray()).isEqualTo(input.key());
             assertThat(wire.getSourcePartition()).isEqualTo(3);
@@ -82,15 +90,9 @@ class DlqSerializationTest {
         var input = input(null);
         input.headers().remove("source_boot_id");
         input.headers().add("seq", null);
-        List<Envelope> envelopes = new ArrayList<>();
-        new EnvelopeDeserializer().deserialize(input, new Collector<>() {
-            public void collect(Envelope value) { envelopes.add(value); }
-            public void close() {}
-        });
-        assertThat(envelopes).hasSize(1);
         try (var decode = new OneInputStreamOperatorTestHarness<>(new ProcessOperator<>(new DecodeFunction()))) {
             decode.open();
-            decode.processElement(new StreamRecord<>(envelopes.get(0)));
+            decode.processElement(new StreamRecord<>(deserialize(input)));
             assertThat(decode.extractOutputValues()).isEmpty();
             var failures = decode.getSideOutput(PipelineSupport.DLQ);
             assertThat(failures).hasSize(1);
@@ -98,7 +100,24 @@ class DlqSerializationTest {
             assertThat(wire.hasOriginalPayload()).isFalse();
             assertThat(wire.getSourceOffset()).isEqualTo(42L);
             assertThat(wire.getPipelineStep()).isEqualTo("envelope");
+            assertThat(wire.hasVehicleId()).isFalse();
+            assertThat(wire.hasSeq()).isFalse();
             assertThat(wire.getSourceHeadersList()).hasSize(input.headers().toArray().length);
+        }
+    }
+
+    @Test
+    void missingKindAndFormatAreReportedAtTheRoutingStep() throws Exception {
+        var input = input(new byte[]{1});
+        input.headers().remove("kind").remove("payload_format");
+        try (var decode = new OneInputStreamOperatorTestHarness<>(new ProcessOperator<>(new DecodeFunction()))) {
+            decode.open();
+            decode.processElement(new StreamRecord<>(Envelope.of(input)));
+            assertThat(decode.extractOutputValues()).isEmpty();
+            assertThat(decode.getSideOutput(PipelineSupport.DLQ)).singleElement().satisfies(record -> {
+                assertThat(record.getValue().errorClass()).isEqualTo(DlqRecord.ErrorClass.SCHEMA_VALIDATION_FAILURE);
+                assertThat(record.getValue().pipelineStep()).isEqualTo("route");
+            });
         }
     }
 
@@ -119,6 +138,8 @@ class DlqSerializationTest {
             assertThat(decode.getSideOutput(PipelineSupport.DLQ)).extracting(row -> row.getValue().errorClass())
                     .containsExactly(DlqRecord.ErrorClass.SCHEMA_VALIDATION_FAILURE, DlqRecord.ErrorClass.PARSE_FAILURE,
                             DlqRecord.ErrorClass.SCHEMA_VALIDATION_FAILURE);
+            assertThat(decode.getSideOutput(PipelineSupport.DLQ)).extracting(row -> row.getValue().pipelineStep())
+                    .containsExactly("format", "decode", "validate-signal");
             assertThat(dedup.extractOutputValues()).extracting(Decoded::seq).containsExactly(7L);
         }
     }

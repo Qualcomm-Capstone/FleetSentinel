@@ -7,21 +7,24 @@ import io.fleetsentinel.pipeline.model.Decoded;
 import io.fleetsentinel.pipeline.model.Envelope;
 import io.fleetsentinel.pipeline.model.TelemetryData;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
-/** Converts Protobuf wire messages to the stable Flink domain model. */
+/** Protobuf 필드를 Flink에서 저장과 경보에 공통으로 쓰는 값으로 변환한다. */
 public final class TelemetryRecordMapper {
     private TelemetryRecordMapper() {}
 
     public static Decoded signal(Envelope envelope, VehicleSignal record, Double latitude, Double longitude) {
+        // Protobuf 전용 컬렉션이 Flink 직렬화 경계를 넘지 않도록 일반 컬렉션으로 복사한다.
         Map<String, List<Double>> vectors = new LinkedHashMap<>();
         record.getValuesVecMap().forEach((name, vector) -> vectors.put(name, new ArrayList<>(vector.getValuesList())));
         return new Decoded(envelope, new TelemetryData.Signal(
                 record.getSceneId(), record.getChannel(), instant(record.getSensorTime()), instant(record.getLogTime()),
-                new LinkedHashMap<>(record.getValuesNumMap()), vectors, new LinkedHashMap<>(record.getValuesStrMap()), latitude, longitude));
+                new LinkedHashMap<>(record.getValuesNumMap()), vectors,
+                new LinkedHashMap<>(record.getValuesStrMap()), latitude, longitude));
     }
 
     public static Decoded perception(Envelope envelope, PerceptionObject record, Double latitude, Double longitude) {
@@ -43,6 +46,6 @@ public final class TelemetryRecordMapper {
     }
 
     private static Instant instant(long micros) {
-        return Instant.ofEpochSecond(Math.floorDiv(micros, 1_000_000L), Math.floorMod(micros, 1_000_000L) * 1000);
+        return Instant.EPOCH.plus(micros, ChronoUnit.MICROS);
     }
 }

@@ -8,9 +8,11 @@ import io.fleetsentinel.gateway.proto.PerceptionObject;
 import io.fleetsentinel.gateway.proto.SegmentRef;
 import io.fleetsentinel.gateway.proto.VehicleSignal;
 import io.fleetsentinel.pipeline.model.Decoded;
+import io.fleetsentinel.pipeline.model.DlqRecord.ErrorClass;
 import io.fleetsentinel.pipeline.model.Envelope;
 import io.fleetsentinel.pipeline.model.TelemetryData;
 import io.fleetsentinel.pipeline.transform.DecodeFunction;
+import java.time.Instant;
 import java.util.Map;
 import org.apache.flink.streaming.api.operators.ProcessOperator;
 import org.apache.flink.streaming.runtime.streamrecord.StreamRecord;
@@ -19,6 +21,26 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.junit.jupiter.api.Test;
 
 class ProtobufTelemetryTest {
+    @Test
+    void missingFieldsAndInvalidValuesKeepDistinctDlqReasons() throws Exception {
+        var invalid = SegmentRef.newBuilder().setSegmentId("clip").setState(SegmentRef.State.UPLOADED)
+                .setSizeBytes(1).setSampleCount(1).setChecksum("z".repeat(64)).build();
+        try (var harness = new OneInputStreamOperatorTestHarness<>(new ProcessOperator<>(new DecodeFunction()))) {
+            harness.open();
+            harness.processElement(new StreamRecord<>(record("PERCEPTION", new byte[0])));
+            harness.processElement(new StreamRecord<>(record("SEGMENT_REF", new byte[0])));
+            harness.processElement(new StreamRecord<>(record("SEGMENT_REF", invalid.toByteArray())));
+
+            assertThat(harness.extractOutputValues()).isEmpty();
+            var failures = harness.getSideOutput(PipelineSupport.DLQ);
+            assertThat(failures).extracting(row -> row.getValue().errorClass()).containsExactly(
+                    ErrorClass.SCHEMA_VALIDATION_FAILURE, ErrorClass.SCHEMA_VALIDATION_FAILURE,
+                    ErrorClass.BUSINESS_RULE_FAILURE);
+            assertThat(failures).extracting(row -> row.getValue().pipelineStep())
+                    .containsExactly("validate-perception", "validate-segment", "validate-segment");
+        }
+    }
+
     @Test
     void decodesSignalAndPerceptionFromKafkaAndKeepsInvalidBytesInDlq() throws Exception {
         try (var harness = new OneInputStreamOperatorTestHarness<Envelope, Decoded>(
@@ -46,7 +68,29 @@ class ProtobufTelemetryTest {
             assertThat(decodedPerception.trackId()).isEqualTo("track");
             assertThat(decodedPerception.attribute()).isNull();
             assertThat(harness.getSideOutput(PipelineSupport.DLQ))
-                    .singleElement().satisfies(dlq -> assertThat(dlq.getValue().originalPayload()).isEqualTo(malformed));
+                    .singleElement().satisfies(dlq -> assertThat(dlq.getValue().source().payload()).isEqualTo(malformed));
+        }
+    }
+
+    @Test
+    void invalidCoordinatesKeepTheOriginalSignalAndMicrosecondTimes() throws Exception {
+        var signal = VehicleSignal.newBuilder().setSceneId("scene").setChannel("ego_pose")
+                .setSensorTime(-1).setLogTime(1_000_001)
+                .putValuesStr("source", "webots").putValuesStr("coordinate_reference", "wgs84")
+                .putValuesNum("lat", 91).putValuesNum("lon", 127).build();
+        try (var harness = new OneInputStreamOperatorTestHarness<Envelope, Decoded>(
+                new ProcessOperator<>(new DecodeFunction()))) {
+            harness.open();
+            harness.processElement(new StreamRecord<>(record("SIGNAL", signal.toByteArray())));
+            assertThat(harness.getSideOutput(PipelineSupport.DLQ)).isNullOrEmpty();
+            assertThat(harness.extractOutputValues()).singleElement().satisfies(row -> {
+                var decoded = (TelemetryData.Signal) row.data();
+                assertThat(decoded.latitude()).isNull();
+                assertThat(decoded.longitude()).isNull();
+                assertThat(decoded.numbers()).containsEntry("lat", 91.0).containsEntry("lon", 127.0);
+                assertThat(decoded.sensorTime()).isEqualTo(Instant.ofEpochSecond(-1, 999_999_000));
+                assertThat(decoded.logTime()).isEqualTo(Instant.ofEpochSecond(1, 1_000));
+            });
         }
     }
 

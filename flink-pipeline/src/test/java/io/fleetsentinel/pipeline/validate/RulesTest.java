@@ -1,10 +1,11 @@
 package io.fleetsentinel.pipeline.validate;
 
-import io.fleetsentinel.gateway.proto.DoubleVector;
-import io.fleetsentinel.gateway.proto.PerceptionObject;
-import io.fleetsentinel.gateway.proto.VehicleSignal;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.fleetsentinel.gateway.proto.DoubleVector;
+import io.fleetsentinel.gateway.proto.PerceptionObject;
+import io.fleetsentinel.gateway.proto.SegmentRef;
+import io.fleetsentinel.gateway.proto.VehicleSignal;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.DisplayName;
@@ -73,6 +74,18 @@ class RulesTest {
         r.setNumLidarPts(0);
         // 거리나 가림 때문에 0일 수 있으므로 DLQ로 보내지 않는다.
         assertThat(Rules.checkPerception(r.build())).isEmpty();
+    }
+
+    @Test
+    @DisplayName("클립 체크섬은 대소문자를 구분하지 않고 ASCII 16진수 64자만 허용한다")
+    void segmentChecksumRequiresExactly64HexDigits() {
+        var segment = SegmentRef.newBuilder().setSegmentId("clip").setState(SegmentRef.State.UPLOADED)
+                .setSizeBytes(1).setSampleCount(1);
+        String valid = "09abcDEF".repeat(8);
+        assertThat(Rules.checkSegment(segment.setChecksum(valid).build())).isEmpty();
+        for (String invalid : List.of(valid.substring(1), valid + "0", "z".repeat(64), "０".repeat(64))) {
+            assertThat(Rules.checkSegment(segment.setChecksum(invalid).build())).isPresent();
+        }
     }
 
     private static PerceptionObject.Builder perception() {
