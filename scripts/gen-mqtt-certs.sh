@@ -12,8 +12,9 @@ if [ -e "$target" ]; then
   exit 2
 fi
 for vehicle in "$@"; do
-  if [[ ! "$vehicle" =~ ^vehicle-[a-zA-Z0-9_-]{1,64}$ ]]; then
-    echo "Development vehicle CN must start with vehicle-: $vehicle" >&2
+  # OpenSSL limits the full common name, including "vehicle-", to 64 characters.
+  if [[ ! "$vehicle" =~ ^vehicle-[a-zA-Z0-9_-]{1,56}$ ]]; then
+    echo "Development vehicle CN must match vehicle-[a-zA-Z0-9_-]{1,56}: $vehicle" >&2
     exit 2
   fi
 done

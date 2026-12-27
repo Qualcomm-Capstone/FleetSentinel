@@ -5,6 +5,10 @@ plugins {
 
 dependencies {
     api 'com.google.protobuf:protobuf-java:4.33.4'
+    api 'org.eclipse.paho:org.eclipse.paho.client.mqttv3:1.2.5'
+    // Both applications already provide Spring Boot's PEM loader.
+    compileOnly platform(org.springframework.boot.gradle.plugin.SpringBootPlugin.BOM_COORDINATES)
+    compileOnly 'org.springframework.boot:spring-boot'
     // Only the legacy ingest endpoint loads the generated gRPC stubs.
     compileOnly 'io.grpc:grpc-protobuf:1.77.1'
     compileOnly 'io.grpc:grpc-stub:1.77.1'
