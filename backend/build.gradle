@@ -5,6 +5,8 @@ plugins {
     id 'com.google.protobuf' version '0.9.5' apply false
 }
 
+ext.awsSdkVersion = '2.54.6'
+
 subprojects {
     apply plugin: 'java'
 
