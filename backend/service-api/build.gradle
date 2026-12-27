@@ -5,13 +5,26 @@ plugins {
 
 dependencies {
     implementation project(':module-telemetry-query')
+    implementation project(':module-live-control')
+    implementation project(':module-clip-upload')
 
     implementation 'org.springframework.boot:spring-boot-starter-web'
     implementation 'org.springframework.boot:spring-boot-starter-actuator'
     implementation 'org.springframework.boot:spring-boot-starter-jdbc'
+    implementation 'org.flywaydb:flyway-core'
+    runtimeOnly 'org.flywaydb:flyway-database-postgresql'
+    runtimeOnly 'org.postgresql:postgresql'
     runtimeOnly 'io.micrometer:micrometer-registry-prometheus'
 
+    // Exercise the assembled application, deployment settings and the complete upload path.
+    testImplementation project(':common')
     testImplementation 'org.springframework.boot:spring-boot-starter-test'
+    testImplementation 'org.springframework.boot:spring-boot-starter-kafka'
+    testImplementation 'org.springframework.boot:spring-boot-starter-validation'
+    testCompileOnly 'jakarta.persistence:jakarta.persistence-api'
+    testImplementation "software.amazon.awssdk:s3:${awsSdkVersion}"
+    testImplementation 'org.testcontainers:testcontainers-postgresql'
+    testImplementation 'org.testcontainers:testcontainers-kafka'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
 }
 

@@ -5,17 +5,9 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.scheduling.annotation.EnableScheduling;
 
 /**
- * FleetSentinel 관제 API.
- *
- * <p>대시보드가 목업 스트림 대신 이걸 본다. 계약은 프론트엔드가 이미 쓰고 있는 네 경로다 —
- * {@code /api/vehicles} · {@code /api/stream} · {@code /api/clips} · {@code /api/health}.
- * <b>프론트를 고치지 않는 것이 목표</b>이므로 응답 형태를 목업과 같게 맞춘다.
- *
- * <h2>ClickHouse 를 어떻게 읽는가</h2>
- *
- * <p><b>{@code _raw} 테이블을 직접 읽지 않는다.</b> Flink→ClickHouse 는 at-least-once 라
- * 머지 전에는 중복이 보인다(SDD L-14). {@code FINAL} 이 박힌 뷰만 본다 —
- * {@code infra/clickhouse/001-schema.sql}.
+ * 조회·경보, 라이브 관제(WebRTC 시그널링 포함), 클립 제어를 함께 배포한다.
+ * 라이브와 클립은 필요한 저장소와 MQTT 인증서가 준비된 환경에서 각각 활성화한다.
+ * 차량 배치 수집과 저장 ACK는 service-telemetry-ingestion이 담당한다.
  */
 @SpringBootApplication
 @EnableScheduling   // SSE 폴링 주기 작업에 필요하다
