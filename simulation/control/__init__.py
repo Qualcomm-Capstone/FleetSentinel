@@ -1,1 +1,1 @@
-"""Operator-side command and live session services."""
+"""Durable command dispatch for the simulator CLI."""

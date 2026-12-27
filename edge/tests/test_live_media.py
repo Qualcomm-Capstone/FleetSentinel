@@ -2,12 +2,14 @@ import asyncio
 import io
 import json
 
+import pytest
 from PIL import Image
 
 from fleetsentinel_ingest.collection_policy import Collector
 from fleetsentinel_ingest.live.codec import PreviewTrack
+from fleetsentinel_ingest.live.contract import validate_live_command
 from fleetsentinel_ingest.live.media import LatestFrames, LiveEdge, read_stamp, stamp_preview
-from simulation.control.sessions import LiveSessions
+from fleetsentinel_ingest.live.signaling import signaling_origin
 from fleetsentinel_ingest.telemetry_store import TelemetryStore
 
 
@@ -29,42 +31,45 @@ def test_preview_mailbox_is_bounded_and_does_not_drain_old_frames():
     assert frames.latest("CAM_FRONT", 9999) is None
 
 
-def test_stale_downlink_cannot_revive_stopped_live_stream(tmp_path):
-    clock = [1_000_000]
-    sessions = LiveSessions(tmp_path / "control.sqlite", clock_ms=lambda: clock[0])
+@pytest.fixture
+def live_command():
+    return dict(
+        type="live_sync", command_id="start", vehicle_id="car-1", version=1,
+        expires_at_ms=1_030_000, uplink_bps=6_000_000, stream_bps=2_000_000,
+        channels=[dict(camera="CAM_FRONT", stream="live/car-1/CAM_FRONT/" + "a" * 32,
+                       viewers=2, publish_token="b" * 48, media=True, peers=["c" * 48])],
+    )
+
+
+def test_live_command_cannot_reuse_another_vehicles_stream(live_command):
+    validate_live_command(live_command)
+    with pytest.raises(ValueError, match="identity"):
+        validate_live_command(live_command | {"vehicle_id": "car-2"})
+
+
+def test_remote_signaling_requires_https():
+    with pytest.raises(ValueError, match="HTTPS"):
+        signaling_origin("http://remote.invalid")
+    assert signaling_origin("https://signal.test/") == "https://signal.test"
+
+
+def test_stale_downlink_cannot_revive_stopped_live_stream_after_restart(tmp_path, live_command):
     class Edge:
         def status(self):
             return {"cameras": {}}
+
+    stop = live_command | dict(command_id="stop", version=2, channels=[])
     with TelemetryStore(tmp_path / "edge.sqlite", "car-1") as store:
-        collector = Collector(store, clock=lambda: clock[0], live_edge=Edge())
-        view = sessions.start("car-1")
-        start = sessions.command("car-1")
-        assert collector.command(start)["status"] == "applied"
-        sessions.stop(view["id"])
-        stop = sessions.command("car-1")
+        collector = Collector(store, clock=lambda: 1_000_000, live_edge=Edge())
+        assert collector.command(live_command)["status"] == "applied"
         assert collector.command(stop)["status"] == "applied"
-        assert collector.command(start)["status"] == "applied"  # original durable receipt
+    with TelemetryStore(tmp_path / "edge.sqlite", "car-1") as store:
+        collector = Collector(store, clock=lambda: 1_000_001, live_edge=Edge())
+        assert collector.command(live_command)["status"] == "applied"  # original durable receipt
         assert json.loads(store.get_meta("live_desired"))["channels"] == []
-        changed_id = start | {"command_id": "late-copy"}
+        changed_id = live_command | {"command_id": "late-copy"}
         assert collector.command(changed_id)["status"] == "rejected"
         assert json.loads(store.get_meta("live_desired"))["version"] == stop["version"]
-    sessions.close()
-
-
-def test_media_capabilities_cannot_publish_as_reader_or_cross_camera(tmp_path):
-    sessions = LiveSessions(tmp_path / "control.sqlite")
-    a = sessions.start("car-1")
-    b = sessions.start("car-1", "CAM_BACK")
-    command = sessions.command("car-1")
-    front = next(c for c in command["channels"] if c["camera"] == "CAM_FRONT")
-    assert sessions.authorize_media("read", a["stream"], a["id"])
-    assert not sessions.authorize_media("read", b["stream"], a["id"])
-    assert not sessions.authorize_media("publish", a["stream"], a["id"])
-    assert sessions.authorize_media("publish", a["stream"], front["publish_token"])
-    sessions.stop(a["id"])
-    assert not sessions.authorize_media("read", a["stream"], a["id"])
-    assert not sessions.authorize_media("publish", a["stream"], front["publish_token"])
-    sessions.close()
 
 
 def test_whip_cameras_share_the_vehicle_to_relay_limit():

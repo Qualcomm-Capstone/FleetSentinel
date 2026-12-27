@@ -1,43 +1,51 @@
 """Isolated processes shared by the Webots demo and Chrome routing test."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import os
 import secrets
 import subprocess
-import time
-import urllib.request
 
-from simulation.control.signaling import Signaling
+from .clips import start_postgres
 from .messaging import ROOT, run, free_port
+from .processes import spring_service, stop_process
 
 
 @contextmanager
-def signaling(work, *, stun=None, turn=None, turn_secret=None):
-    jar = ROOT / "backend/service-signaling/build/libs/service-signaling-0.1.0.jar"
-    secret = secrets.token_urlsafe(32)
-    listen = free_port()
-    url = f"http://127.0.0.1:{listen}"
-    with (work / "signaling.log").open("w") as output:
-        service = subprocess.Popen(["java", "-jar", str(jar), f"--server.port={listen}"],
-            stdout=output, stderr=subprocess.STDOUT, env={**os.environ, "SIGNALING_SECRET": secret})
-        try:
-            for _ in range(150):
-                if service.poll() is not None:
-                    raise RuntimeError("Spring signaling failed to start, run make signaling-build")
-                try:
-                    with urllib.request.urlopen(url + "/ready", timeout=1):
-                        break
-                except OSError:
-                    time.sleep(.2)
-            else:
-                raise TimeoutError("Spring signaling startup timed out")
-            yield Signaling(url, secret, stun=stun, turn=turn, turn_secret=turn_secret)
-        finally:
-            service.terminate()
-            try:
-                service.wait(timeout=8)
-            except subprocess.TimeoutExpired:
-                service.kill()
-                service.wait()
+def live_api(work, broker, port, media_url, media_api_url, *, uplink_bps=6_000_000,
+             stun=None, turn=None, turn_secret=None, clips=None):
+    """Launch live control, SDP exchange and optional clip handling in one API process."""
+    jar = ROOT / "backend/service-api/build/libs/service-api-0.1.0.jar"
+    if not jar.is_file():
+        raise RuntimeError("Build the Spring API with make api-build")
+    if turn and not turn_secret:
+        raise ValueError("TURN_URL requires TURN_SHARED_SECRET")
+    args = [
+        "--management.endpoint.health.show-components=always",
+        "--spring.kafka.listener.auto-startup=false",
+        "--fleetsentinel.live.enabled=true", "--fleetsentinel.live.direct=true",
+        f"--fleetsentinel.live.mqtt-uri=ssl://localhost:{broker[0]}",
+        f"--fleetsentinel.live.pki={broker[1]}",
+        f"--fleetsentinel.live.media-url={media_url}",
+        f"--fleetsentinel.live.media-api-url={media_api_url}",
+        f"--fleetsentinel.live.uplink-bps={uplink_bps}",
+        f"--fleetsentinel.live.stun-url={stun or ''}",
+        f"--fleetsentinel.live.turn-url={turn or ''}",
+    ]
+    args.extend(clips.api_args if clips else ["--fleetsentinel.clips.enabled=false"])
+    with ExitStack() as resources:
+        if clips:
+            pg_port = clips.pg_port
+        else:
+            _, pg_port = start_postgres(resources, secrets.token_hex(6))
+        args.extend([
+            f"--fleetsentinel.postgres.url=jdbc:postgresql://127.0.0.1:{pg_port}/fleetsentinel",
+            "--fleetsentinel.postgres.username=fleet",
+            "--fleetsentinel.postgres.password=fleet-local",
+        ])
+        yield resources.enter_context(spring_service(
+            jar, port, args, log=work / "api.log", ready="/actuator/health/liveMqtt",
+            start_timeout=90, stop_timeout=20, jvm=("-Xms64m", "-Xmx384m"),
+            env={**os.environ, "TURN_SHARED_SECRET": turn_secret or ""},
+        ))
 
 
 def start_turn(resources, ident):
@@ -84,13 +92,11 @@ paths:
         '-v', f'{config}:/mediamtx.yml:ro', 'bluenviron/mediamtx:1.15.4')
     resources.callback(lambda: run('docker', 'stop', '--time', '2', container))
     log = resources.enter_context((work / 'vite.log').open('w'))
-    vite = subprocess.Popen([node, str(ROOT / 'frontend/node_modules/vite/bin/vite.js'), '--host', '127.0.0.1', '--port', str(ui_port), '--strictPort'], cwd=ROOT / 'frontend', stdout=log, stderr=subprocess.STDOUT, env={**os.environ, 'VITE_LIVE_API':f'http://127.0.0.1:{control_port}'})
-    def close_vite():
-        vite.terminate()
-        try:
-            vite.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            vite.kill()
-            vite.wait(timeout=5)
-    resources.callback(close_vite)
+    demo_env = os.environ.copy()
+    demo_env.pop('VITE_API', None)
+    demo_env['VITE_LIVE_API'] = f'http://127.0.0.1:{control_port}'
+    vite = subprocess.Popen([node, str(ROOT / 'frontend/node_modules/vite/bin/vite.js'),
+                             '--host', '127.0.0.1', '--port', str(ui_port), '--strictPort'],
+                            cwd=ROOT / 'frontend', stdout=log, stderr=subprocess.STDOUT, env=demo_env)
+    resources.callback(stop_process, vite, 10)
     return container

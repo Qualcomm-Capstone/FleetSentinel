@@ -19,16 +19,16 @@ import subprocess
 import threading
 import time
 import uuid
+from urllib.parse import urlsplit
 
 from aiohttp import ClientSession, web
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(REPO), str(REPO / "edge")]
 
-from simulation.control.live import LIVE_TOPICS, LiveControl
 from simulation.services.ingestion import ingestion
-from simulation.services.live import signaling, start_media_ui, start_turn
-from simulation.services.messaging import ROOT, broker, kafka, connect, free_port
+from simulation.services.live import live_api, start_media_ui, start_turn
+from simulation.services.messaging import ROOT, broker, kafka, free_port
 from simulation.services.clips import clip_services
 
 
@@ -74,7 +74,7 @@ async def main():
     work = args.state_dir.resolve() / ident
     work.mkdir(parents=True)
     (work / 'pid').write_text(str(os.getpid()))
-    control_port, media_port, api_port, udp_port, ui_port = [free_port() for _ in range(5)]
+    demo_port, control_port, media_port, api_port, udp_port, ui_port = [free_port() for _ in range(6)]
     media_url, ui_url = f'http://127.0.0.1:{media_port}', f'http://127.0.0.1:{ui_port}'
     stop = threading.Event()
     start = threading.Event()
@@ -88,14 +88,24 @@ async def main():
         services = resources.enter_context(clip_services(broker=mqtt, bootstrap=bootstrap,
             tmp_path=work, run_id=ident))
         resources.enter_context(ingestion(mqtt, bootstrap, work))
-        operator = connect(mqtt, 'command-service', LIVE_TOPICS)
-        resources.callback(operator.close)
         ice = (dict(stun=os.getenv("STUN_URL"), turn=os.getenv("TURN_URL"), turn_secret=os.getenv("TURN_SHARED_SECRET"))
                if os.getenv("TURN_URL") else start_turn(resources, ident))
-        signal_service = resources.enter_context(signaling(work, **ice))
-        control = LiveControl(work / 'control.sqlite', operator, media_url, media_api_url=f'http://127.0.0.1:{api_port}',
-                              signaling=signal_service, uplink_bps=int(os.getenv("LIVE_UPLINK_BPS", "6000000")))
-        app = control.app()
+        api_url = resources.enter_context(live_api(
+            work, mqtt, control_port, media_url, f'http://127.0.0.1:{api_port}',
+            clips=services, uplink_bps=int(os.getenv("LIVE_UPLINK_BPS", "6000000")), **ice,
+        ))
+
+        # Only the local simulator controls and downloads live here. The viewer uses Spring.
+        @web.middleware
+        async def local_demo(request, handler):
+            origin = request.headers.get('Origin')
+            if origin and urlsplit(origin).hostname not in ('localhost', '127.0.0.1', '::1'):
+                raise web.HTTPForbidden()
+            response = await handler(request)
+            response.headers['Cache-Control'] = 'no-store'
+            return response
+
+        app = web.Application(middlewares=[local_demo], client_max_size=49152)
 
         async def home(request):
             return web.Response(text=PAGE.replace('UI_URL', ui_url), content_type='text/html')
@@ -132,7 +142,7 @@ async def main():
         app.add_routes([web.get('/', home), web.post('/demo/start', begin), web.get('/demo/status', status), web.get('/demo/object', download)])
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
-        await web.TCPSite(runner, '127.0.0.1', control_port).start()
+        await web.TCPSite(runner, '127.0.0.1', demo_port).start()
         container = start_media_ui(resources, work, args.node, ident, control_port, media_port, api_port, udp_port, ui_port)
 
         def produce():
@@ -150,7 +160,7 @@ async def main():
                         command = [sys.executable, str(ROOT / 'simulation/scripts/webots_ingest.py'),
                             '--state-dir', str(run_dir), '--profile', 'nuscenes', '--timing', 'simulation',
                             '--pki', str(mqtt[1]), '--port', str(mqtt[0]), '--vehicle', 'vehicle-1',
-                            '--media-url', media_url, '--signaling-url', signal_service.url, '--object-ca', str(services.pki / 'ca/ca.crt'),
+                            '--media-url', media_url, '--signaling-url', api_url, '--object-ca', str(services.pki / 'ca/ca.crt'),
                             '--post-capture-seconds', '30', '--drain-timeout', '120']
                         process = subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT,
                                                    start_new_session=True)
@@ -201,7 +211,7 @@ async def main():
                 await asyncio.sleep(.1)
             else:
                 raise RuntimeError('viewer startup failed')
-        url = f'http://127.0.0.1:{control_port}/'
+        url = f'http://127.0.0.1:{demo_port}/'
         (work.parent / 'current.json').write_text(json.dumps(dict(url=url, ui_url=ui_url, work=str(work), pid=os.getpid(), containers=services.containers + [container, mqtt[2]])))
         print('DEMO_READY ' + url, flush=True)
         try:

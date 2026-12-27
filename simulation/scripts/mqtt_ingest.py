@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Opt-in MQTT path: edge JSONL signal adapter, operator dispatcher.
+"""MQTT adapter for edge JSONL signals and manual operator commands.
 
 Run from simulation with .venv/bin/python scripts/mqtt_ingest.py --help.
 Input is vehicle-signal JSON (timestamps in microseconds), optionally wrapped as
 {"signal": <row>, "anomaly": true}. No raw image or lidar payload belongs here.
+Run the operator on an isolated broker. The command-service certificate must
+have a single active connection, so stop Spring live control on that broker first.
 """
 import argparse
 import json
@@ -21,7 +23,7 @@ from fleetsentinel_ingest.agent.config import AgentConfig, MqttSettings, RawSett
 from fleetsentinel_ingest.agent.service import serve
 from fleetsentinel_ingest.agent.settings import Settings
 from fleetsentinel_ingest.collection_policy import Policy
-from simulation.control.commands import CommandStore
+from simulation.control.commands import CLI_COMMANDS, CommandStore
 from fleetsentinel_ingest.mqtt_contract import canonical, identity
 from fleetsentinel_ingest.mqtt_runtime import Connection
 
@@ -66,7 +68,8 @@ def parse_args():
     parser.add_argument(
         "--policy", type=Path, help="initial edge policy JSON; persisted commands take precedence"
     )
-    parser.add_argument("--command", type=Path, help="operator command JSON; omit to resume pending commands")
+    parser.add_argument("--command", type=Path,
+                        help=f"JSON for {', '.join(CLI_COMMANDS)}. Omit to resume pending commands")
     parser.add_argument("--retention-ms", type=int, default=3600000)
     parser.add_argument("--max-pending-bytes", type=int, default=256 * 1024 * 1024)
     parser.add_argument(

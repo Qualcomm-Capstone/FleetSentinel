@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 import json
 from pathlib import Path
@@ -38,7 +39,6 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(REPO), str(REPO / "edge")]
 
 from fleetsentinel_ingest.clips.signals import SIGNAL_TOPIC
-from simulation.control.signals import measurements
 from fleetsentinel_ingest.telemetry_codec import decode_protobuf
 from simulation.webots.webots_source import LIDAR_ENCODING, decode_lidar
 
@@ -104,6 +104,29 @@ def decode_nuscenes_radar_pcd(payload: bytes) -> np.ndarray:
              & (points["dyn_prop"] >= 0))
     return np.column_stack((points["x"][valid], points["y"][valid],
                             points["z"][valid])).astype(np.float32)
+
+
+def measurements(row):
+    """Map recorded source fields to the replay timeline's speed, steering and brake tracks."""
+    channel, nums = row["channel"], row["values_num"]
+    if channel == "fleet_status":
+        return [
+            ("speed", nums.get("speed_mps"), "m/s"),
+            ("steering", nums.get("steering_rad"), "rad"),
+            ("brake", nums.get("brake_command"), "command"),
+        ]
+    if channel == "vehicle_monitor":
+        return [
+            ("speed", nums.get("vehicle_speed"), "km/h"),
+            ("steering", nums.get("steering"), "°"),
+            ("brake", nums.get("brake"), "bar"),
+        ]
+    if channel == "steeranglefeedback":
+        return [("steering", nums.get("value"), "rad")]
+    if channel == "ego_pose":
+        return [("speed", nums.get("speed_mps"), "m/s")]
+    velocity = row["values_vec"].get("vel")
+    return [("speed", math.hypot(*velocity), "m/s")] if velocity else []
 
 
 def log_incident_signal(row, trajectory):

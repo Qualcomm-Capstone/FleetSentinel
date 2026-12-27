@@ -1,7 +1,6 @@
 import json
 
 from fleetsentinel_ingest.collection_policy import Collector, Policy
-from simulation.control.sessions import LiveSessions
 from simulation.nuscenes.nuscenes_player import SensorEvent
 from simulation.nuscenes.nuscenes_runtime import SceneReplay
 from fleetsentinel_ingest.clips.exports import RawExports
@@ -145,19 +144,6 @@ def test_replay_restart_rebases_only_uncommitted_events_and_preserves_mapping(tm
             if epoch == 130_000_000:
                 assert player.state["time_segments"] == [dict(from_index=0, epoch_us=100_000_000), dict(from_index=1, epoch_us=129_000_000)]
                 assert [r[0] for r in store.db.execute("SELECT t_start_us FROM raw_files ORDER BY t_start_us")] == [100_000_000, 130_000_000]
-
-
-def test_camera_request_versions_reject_delayed_mutations_across_restart(tmp_path):
-    path = tmp_path / "sessions.sqlite"
-    sessions = LiveSessions(path, clock_ms=lambda: 1000)
-    sid = sessions.start("v1")["id"]
-    sessions.change(sid, camera="CAM_FRONT", mutation_version=2)
-    sessions.close()
-    sessions = LiveSessions(path, clock_ms=lambda: 1000)
-    assert sessions.change(sid, camera="CAM_BACK", mutation_version=1)["camera"] == "CAM_FRONT"
-    assert sessions.change(sid, camera="CAM_BACK", mutation_version=2)["camera"] == "CAM_FRONT"
-    assert sessions.change(sid, camera="CAM_BACK", mutation_version=3)["camera"] == "CAM_BACK"
-    sessions.close()
 
 
 def test_analysis_does_not_fill_replay_downtime(tmp_path):

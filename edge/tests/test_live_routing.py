@@ -8,15 +8,13 @@ import shutil
 import time
 
 import pytest
-from aiohttp import web
 from PIL import Image
 
 from fleetsentinel_ingest.collection_policy import Collector
-from simulation.control.live import LiveControl, LIVE_TOPICS
 from fleetsentinel_ingest.live.media import LiveEdge
 from fleetsentinel_ingest.mqtt_runtime import EdgePump, edge_receive
 from fleetsentinel_ingest.telemetry_store import TelemetryStore
-from simulation.services.live import signaling, start_media_ui, start_turn
+from simulation.services.live import live_api, start_media_ui, start_turn
 from simulation.services.messaging import free_port
 from edge.tests.test_mqtt_integration import broker, connect
 
@@ -44,15 +42,15 @@ async def scenario(broker, work, force_turn):
     control_port, media_port, api_port, udp_port, ui_port = [free_port() for _ in range(5)]
     with ExitStack() as resources:
         turn = start_turn(resources, ident)
-        signal = resources.enter_context(signaling(work, **turn))
-        operator = connect(broker, "command-service", LIVE_TOPICS)
-        resources.callback(operator.close)
         vehicle = connect(broker, "vehicle-1", ["fleet/v1/vehicle-1/command"])
         resources.callback(vehicle.close)
         media_url = f"http://127.0.0.1:{media_port}"
-        control = LiveControl(work / "views.sqlite", operator, media_url, signaling=signal, uplink_bps=2_000_000)
+        api_url = resources.enter_context(live_api(
+            work, broker, control_port, media_url, f"http://127.0.0.1:{api_port}",
+            uplink_bps=2_000_000, **turn,
+        ))
         store = resources.enter_context(TelemetryStore(work / "edge.sqlite", "vehicle-1"))
-        live = LiveEdge(store, media_url, publish=vehicle.publish, signaling_url=signal.url)
+        live = LiveEdge(store, media_url, publish=vehicle.publish, signaling_url=api_url)
         collector = Collector(store, live_edge=live)
         pump = EdgePump(store, vehicle.publish)
         image = io.BytesIO()
@@ -66,9 +64,6 @@ async def scenario(broker, work, force_turn):
 
         start_media_ui(resources, work, shutil.which("node"), ident,
                        control_port, media_port, api_port, udp_port, ui_port)
-        runner = web.AppRunner(control.app(), access_log=None)
-        await runner.setup()
-        await web.TCPSite(runner, "127.0.0.1", control_port).start()
         live.start()
         resources.callback(live.close)
         task = asyncio.create_task(source())
@@ -129,4 +124,3 @@ async def scenario(broker, work, force_turn):
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-            await runner.cleanup()

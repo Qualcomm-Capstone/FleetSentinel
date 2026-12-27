@@ -385,6 +385,25 @@ def test_command_dispatcher_keeps_desired_until_matching_report(tmp_path):
         assert service.pending(2000) == []
 
 
+@pytest.mark.parametrize("kind", ["live_sync", "raw_export_request", "raw_export_status", "raw_export_retry"])
+def test_manual_dispatcher_rejects_and_never_replays_spring_owned_commands(tmp_path, kind):
+    from simulation.control.commands import CommandStore
+    path = tmp_path / "commands.sqlite"
+    old = dict(command_id="old", vehicle_id="v1", type=kind, expires_at_ms=5000)
+    history = dict(command_id="history", vehicle_id="v1", type="history_request",
+                   start_ms=100, end_ms=900, expires_at_ms=5000)
+    with CommandStore(path) as service:
+        with pytest.raises(ValueError, match="Spring API"):
+            service.submit(old, 1000)
+        service.db.execute(
+            "INSERT INTO commands VALUES (?,?,?,?,NULL)", ("old", "v1", 5000, json.dumps(old).encode())
+        )
+        service.submit(history, 1000)
+    with CommandStore(path) as service:
+        assert service.pending(2000) == [history]
+        assert service.db.execute("SELECT count(*) FROM commands").fetchone() == (2,)
+
+
 def test_dispatcher_rejects_invalid_policy_before_persisting(tmp_path):
     from simulation.control.commands import CommandStore
     base = dict(command_id="c1", vehicle_id="v1", type="collection_policy", version=1,
