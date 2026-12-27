@@ -62,7 +62,7 @@ configure([project(':module-telemetry-query'), project(':service-api')]) {
     }
 }
 
-configure([project(':module-telemetry-query'), project(':service-api')]) { p ->
+configure([project(':module-telemetry-query'), project(':module-live-control'), project(':service-api')]) { p ->
     def unit = p.tasks.named('test') { exclude '**/*IT.class' }
     def integration = p.tasks.register('integrationTest', Test) {
         group = 'verification'
