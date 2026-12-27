@@ -18,7 +18,7 @@ import org.apache.flink.table.types.DataType;
 import org.apache.flink.table.types.logical.LogicalType;
 import org.apache.flink.table.types.logical.RowType;
 
-/** SQL filters use named columns. Sinks consume the validated object, including fields outside the projection. */
+/** SQL은 개별 열로 필터링하고, 저장·경보 연산자는 observation에서 검증된 객체 전체를 꺼낸다. */
 enum TelemetryRow {
     VEHICLE_ID(DataTypes.STRING(), row -> StringData.fromString(row.vehicleId())),
     BOOT_ID(DataTypes.STRING(), row -> StringData.fromString(row.bootId())),
@@ -33,9 +33,10 @@ enum TelemetryRow {
     SPEED_MPS(DataTypes.DOUBLE(), row -> row.signalNumber("speed_mps")),
     LAT(DataTypes.DOUBLE(), Decoded::latitude),
     LON(DataTypes.DOUBLE(), Decoded::longitude),
-    // Gateway restores the DDL in a separate class loader. Keep user classes out of the type snapshot.
+    // Gateway가 다른 클래스 로더로 DDL을 복원해도 되도록 RAW 타입에 Decoded 클래스 이름을 넣지 않는다.
     OBSERVATION(DataTypes.RAW(Object.class, observationSerializer()), RawValueData::fromObject),
-    PAYLOAD(DataTypes.BYTES(), row -> null); // Serialized DlqEnvelope for rejected records only.
+    // 정상 기록에는 비워 두고 실패한 기록만 직렬화한 DlqEnvelope를 담는다.
+    PAYLOAD(DataTypes.BYTES(), row -> null);
 
     private static final TelemetryRow[] FIELDS = values();
     private final DataType type;
@@ -47,6 +48,7 @@ enum TelemetryRow {
     }
 
     static void validate(RowType schema, boolean dlq) {
+        // RowData는 열 번호로 접근하므로 sources/telemetry.sql의 선언 순서까지 대조한다.
         var fields = dlq ? new TelemetryRow[]{PAYLOAD} : FIELDS;
         if (schema.getFieldCount() != fields.length) {
             throw new ValidationException("Expected " + fields.length + " fleet columns, got " + schema);
@@ -54,9 +56,10 @@ enum TelemetryRow {
         for (int i = 0; i < fields.length; i++) {
             var field = fields[i];
             String name = field.name().toLowerCase(Locale.ROOT);
-            if (!name.equals(schema.getFieldNames().get(i)) || !field.type.getLogicalType().equals(schema.getTypeAt(i))) {
+            var actual = schema.getFields().get(i);
+            if (!name.equals(actual.getName()) || !field.type.getLogicalType().equals(actual.getType())) {
                 throw new ValidationException("Expected " + name + " " + field.type + " at fleet column " + (i + 1)
-                        + ", got " + schema.getFields().get(i));
+                        + ", got " + actual);
             }
         }
     }
@@ -85,7 +88,7 @@ enum TelemetryRow {
     }
 
     static MapFunction<RowData, Decoded> extractObservation() {
-        // Chained operators can reuse the object. A shuffle may have materialized RAW as binary.
+        // 같은 태스크에서는 객체를 재사용한다. 네트워크를 건너 바이트로 도착하면 여기서 복원한다.
         var serializer = observationSerializer();
         return row -> Decoded.class.cast(row.getRawValue(OBSERVATION.ordinal()).toObject(serializer));
     }

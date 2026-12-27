@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.Map;
 import org.apache.flink.streaming.api.environment.StreamExecutionEnvironment;
+import org.apache.flink.streaming.api.graph.StreamNode;
 import org.apache.flink.util.ParameterTool;
 import org.junit.jupiter.api.Test;
 
@@ -21,8 +22,11 @@ class PipelineIsolationTest {
 
         AlertPipeline.build(env, ALERT_PARAMETERS);
 
+        assertThat(env.getCheckpointConfig().getCheckpointInterval()).isEqualTo(10_000);
         var graph = env.getStreamGraph();
         assertThat(graph.getSourceIDs()).hasSize(1);
+        assertThat(graph.getStreamNodes()).extracting(StreamNode::getTransformationUID)
+                .contains("odd-boundary", "vehicle-monitor-v1", "odd-alerts-kafka", "alerts-kafka");
         assertThat(graph.getStreamingPlanAsJSON())
                 .contains("kafka-alert-input", "dedup", "odd-boundary", "vehicle-monitor", "alerts-kafka")
                 .doesNotContain("clickhouse", "kafka-storage-input", "Sink: dlq");
@@ -35,8 +39,11 @@ class PipelineIsolationTest {
         StoragePipeline.build(env, ParameterTool.fromMap(Map.of(
                 "bootstrap", "unused:9092",
                 "topic", "telemetry.records",
+                "checkpoint-ms", "6000",
                 "clickhouse", "jdbc:ch://unused:8123/fleet")));
 
+        assertThat(env.getCheckpointConfig().getCheckpointInterval()).isEqualTo(6_000);
+        assertThat(env.getCheckpointConfig().getMinPauseBetweenCheckpoints()).isEqualTo(3_000);
         var graph = env.getStreamGraph();
         assertThat(graph.getSourceIDs()).hasSize(1);
         assertThat(graph.getStreamingPlanAsJSON())

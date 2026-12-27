@@ -21,7 +21,7 @@ class TelemetryRowTest {
                 .setSensorTime(1_700_000_000_123_456L)
                 .putValuesNum("speed_mps", 12.3456789)
                 .build();
-        // This envelope has no signal bytes. Only the already mapped observation is available.
+        // 원본 바이트 없이도 매핑된 관측값만으로 SQL 행을 구성할 수 있어야 한다.
         var envelope = MqttContractTest.envelope("status", "boot", 17, 500, "original-boot");
         var input = TelemetryRecordMapper.signal(envelope, signal, 37.125, 127.25);
 

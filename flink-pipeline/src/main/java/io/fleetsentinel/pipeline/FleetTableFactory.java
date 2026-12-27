@@ -2,7 +2,7 @@ package io.fleetsentinel.pipeline;
 
 import io.fleetsentinel.pipeline.model.Decoded;
 import io.fleetsentinel.pipeline.model.DlqRecord;
-import io.fleetsentinel.pipeline.sink.ClickHouseSink;
+import java.util.HashSet;
 import java.util.Set;
 import org.apache.flink.api.common.typeinfo.TypeInformation;
 import org.apache.flink.configuration.ConfigOption;
@@ -26,7 +26,7 @@ import org.apache.flink.table.runtime.typeutils.InternalTypeInfo;
 import org.apache.flink.table.types.logical.RowType;
 import org.apache.flink.util.ParameterTool;
 
-/** Fleet SQL tables use the same stateful operators when submitted by JAR or by the SQL Gateway. */
+/** SQL 테이블의 role을 실제 Kafka 입력과 경보·저장 연산자에 연결한다. */
 public final class FleetTableFactory implements DynamicTableSourceFactory, DynamicTableSinkFactory {
     private static ConfigOption<String> option(String key) {
         return ConfigOptions.key(key).stringType().noDefaultValue();
@@ -34,11 +34,14 @@ public final class FleetTableFactory implements DynamicTableSourceFactory, Dynam
 
     @Override public String factoryIdentifier() { return "fleet"; }
     @Override public Set<ConfigOption<?>> requiredOptions() { return Set.of(option("role")); }
-    @Override public Set<ConfigOption<?>> optionalOptions() {
-        return Set.of(option("bootstrap"), option("topic"), option("group"), option("dedup-window"),
-                option("job"), option("clickhouse"), option("clickhouse-user"), option("clickhouse-password"),
-                option("batch-size"), option("dlq-topic"), option("alert-topic"), option("odd-bounds"),
-                option("odd-sustained-ms"), option("stop-after-ms"), option("monitor-stale-ms"));
+
+    @Override
+    public Set<ConfigOption<?>> optionalOptions() {
+        var options = new HashSet<ConfigOption<?>>();
+        options.add(option("job"));
+        options.add(option("group"));
+        for (var setting : PipelineOptions.TABLE_SETTINGS) options.add(option(setting.option()));
+        return options;
     }
 
     private ParameterTool options(Context context) {
@@ -46,40 +49,47 @@ public final class FleetTableFactory implements DynamicTableSourceFactory, Dynam
         return ParameterTool.fromMap(context.getCatalogTable().getOptions());
     }
 
-    private RowType schema(Context context, boolean dlq) {
+    private RowType schema(Context context, String role) {
         var physical = context.getCatalogTable().getResolvedSchema().toPhysicalRowDataType();
         var type = (RowType) physical.getLogicalType();
-        TelemetryRow.validate(type, dlq);
+        // DLQ 테이블에는 payload만 있고 나머지 테이블은 telemetry의 전체 열을 받는다.
+        TelemetryRow.validate(type, role.equals("dlq"));
         return type;
     }
 
-    @Override public ScanTableSource createDynamicTableSource(Context context) {
+    @Override
+    public ScanTableSource createDynamicTableSource(Context context) {
         var args = options(context);
-        if (!args.getRequired("role").equals("telemetry")) throw new ValidationException("Expected telemetry source");
-        if (!Set.of("alerts", "storage").contains(args.getRequired("job"))) {
-            throw new ValidationException("Expected job 'alerts' or 'storage'");
-        }
-        return new Source(args, schema(context, false));
+        String role = args.getRequired("role");
+        if (!role.equals("telemetry")) throw new ValidationException("Expected telemetry source");
+        var job = SqlPipeline.Job.parse(args.getRequired("job"));
+        return new Source(args, schema(context, role), job);
     }
 
-    @Override public DynamicTableSink createDynamicTableSink(Context context) {
+    @Override
+    public DynamicTableSink createDynamicTableSink(Context context) {
         var args = options(context);
-        schema(context, args.getRequired("role").equals("dlq"));
+        String role = args.getRequired("role");
+        schema(context, role);
         return new Sink(args);
     }
 
-    private record Source(ParameterTool args, RowType type) implements ScanTableSource, DataStreamScanProvider {
-        @Override public Source copy() { return new Source(args, type); }
+    private record Source(ParameterTool args, RowType type, SqlPipeline.Job job)
+            implements ScanTableSource, DataStreamScanProvider {
+        @Override public Source copy() { return new Source(args, type, job); }
         @Override public String asSummaryString() { return "fleet-telemetry"; }
         @Override public ChangelogMode getChangelogMode() { return ChangelogMode.insertOnly(); }
         @Override public ScanRuntimeProvider getScanRuntimeProvider(ScanContext context) { return this; }
         @Override public boolean isBounded() { return false; }
 
         @Override public DataStream<RowData> produceDataStream(ProviderContext context, StreamExecutionEnvironment env) {
-            boolean storage = args.getRequired("job").equals("storage");
-            var decoded = PipelineSupport.decoded(env, args, storage);
+            var decoded = PipelineSupport.decoded(env, args, job);
             var observations = PipelineSupport.deduplicate(decoded, args);
-            if (!storage) return observations.map(TelemetryRow::observation, InternalTypeInfo.of(type));
+            if (job == SqlPipeline.Job.ALERTS) {
+                return observations.map(TelemetryRow::observation, InternalTypeInfo.of(type));
+            }
+
+            // 저장 작업만 검증 실패 기록을 합친다. storage.sql이 kind에 따라 ClickHouse와 DLQ로 나눈다.
             return observations.connect(decoded.getSideOutput(PipelineSupport.DLQ))
                     .map(new StorageRows(), InternalTypeInfo.of(type)).name("storage-rows");
         }
@@ -100,6 +110,7 @@ public final class FleetTableFactory implements DynamicTableSourceFactory, Dynam
         @Override public DataStreamSink<?> consumeDataStream(ProviderContext context, DataStream<RowData> input) {
             String role = args.getRequired("role");
             if (role.equals("dlq")) {
+                // SELECT payload로 열 하나만 남았으므로 원본 테이블에서의 위치와 다르다.
                 var rejected = input.map(row -> row.getBinary(0), TypeInformation.of(byte[].class));
                 return PipelineSupport.addDlqSink(rejected, args);
             }
@@ -107,12 +118,10 @@ public final class FleetTableFactory implements DynamicTableSourceFactory, Dynam
                     TelemetryRow.extractObservation(),
                     TypeInformation.of(Decoded.class));
             return switch (role) {
-                case "odd-boundary", "vehicle-monitor" -> AlertPipeline.monitor(observations, args);
-                case "clickhouse" -> observations.addSink(new ClickHouseSink(
-                        args.getRequired("clickhouse"), args.getRequired("clickhouse-user"),
-                        args.getRequired("clickhouse-password"), args.getInt("batch-size")))
-                        .name("clickhouse").uid("clickhouse");
-                default -> throw new IllegalArgumentException("Unknown fleet sink role");
+                case "odd-boundary" -> AlertPipeline.oddBoundary(observations, args);
+                case "vehicle-monitor" -> AlertPipeline.vehicleMonitor(observations, args);
+                case "clickhouse" -> StoragePipeline.store(observations, args);
+                default -> throw new ValidationException("Unknown fleet sink role: " + role);
             };
         }
     }

@@ -2,24 +2,15 @@ package io.fleetsentinel.pipeline;
 
 import org.apache.flink.util.ParameterTool;
 
-/**
- * Backward-compatible command dispatcher.
- *
- * <p>The alert and storage graphs must be submitted as separate Flink jobs. A combined graph would
- * reintroduce the checkpoint/backpressure coupling this split is designed to remove.
- */
+/** JAR 실행 시 --job으로 선택한 작업 하나만 제출한다. */
 public final class TelemetryPipeline {
-
-    private TelemetryPipeline() {
-    }
+    private TelemetryPipeline() {}
 
     public static void main(String[] args) throws Exception {
         String job = ParameterTool.fromArgs(args).getRequired("job");
-        switch (job) {
-            case "alert" -> AlertPipeline.main(args);
-            case "storage" -> StoragePipeline.main(args);
-            default -> throw new IllegalArgumentException(
-                    "--job must be 'alert' or 'storage'; submit each value as a separate Flink job");
+        switch (SqlPipeline.Job.parse(job)) {
+            case ALERTS -> AlertPipeline.main(args);
+            case STORAGE -> StoragePipeline.main(args);
         }
     }
 }
