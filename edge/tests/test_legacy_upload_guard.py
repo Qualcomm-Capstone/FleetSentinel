@@ -1,7 +1,10 @@
+import struct
+import zlib
+
 import pytest
 
 from fleetsentinel_ingest.clips.upload_guard import require_drained_legacy_uploads
-from simulation.grpc_replay.wal import KIND_SEGMENT_REF, Wal
+from fleetsentinel_ingest.clips.wal_format import COMMIT_FILE, HEADER, KIND_SEGMENT_REF, SEGMENT_SUFFIX
 
 
 def test_given_missing_wal_when_cutover_checked_then_no_directory_created(tmp_path):
@@ -12,12 +15,13 @@ def test_given_missing_wal_when_cutover_checked_then_no_directory_created(tmp_pa
 
 @pytest.mark.parametrize("acknowledged", [False, True])
 def test_given_legacy_reference_when_cutover_checked_then_require_ack(tmp_path, acknowledged):
-    wal = Wal(tmp_path)
-    seq = wal.append(b"segment-reference", KIND_SEGMENT_REF)
-    wal.flush()
+    seq = 7
+    payload = b"segment-reference"
+    crc = zlib.crc32(struct.pack("<QB", seq, KIND_SEGMENT_REF) + payload)
+    record = HEADER.pack(len(payload), crc, seq, KIND_SEGMENT_REF) + payload
+    (tmp_path / f"{seq:020d}{SEGMENT_SUFFIX}").write_bytes(record)
     if acknowledged:
-        wal.commit(seq)
-    wal.close()
+        (tmp_path / COMMIT_FILE).write_bytes(struct.pack("<Q", seq))
     before = {p.name: p.read_bytes() for p in tmp_path.iterdir() if p.is_file()}
     if acknowledged:
         require_drained_legacy_uploads(tmp_path)

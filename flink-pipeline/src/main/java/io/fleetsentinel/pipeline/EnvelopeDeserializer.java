@@ -42,7 +42,7 @@ public class EnvelopeDeserializer implements KafkaRecordDeserializationSchema<En
         var kind = headers.lastHeader("kind");
         if (kind == null || !Arrays.equals(kind.value(), SIGNAL)) return false;
         var stream = headers.lastHeader("stream_id");
-        // 기존 gRPC 게이트웨이는 stream_id 없이 신호를 보낸다.
+        // 이전에 저장된 신호는 stream_id 헤더가 없을 수 있다.
         return stream == null || Arrays.equals(stream.value(), STATUS) || Arrays.equals(stream.value(), EVENT);
     }
 

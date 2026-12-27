@@ -6,47 +6,7 @@ option java_package = "io.fleetsentinel.gateway.proto";
 option java_outer_classname = "IngestProto";
 option java_multiple_files = true;
 
-// 차량 → 수집 게이트웨이 업링크.
-//
-// 신원은 이 메시지에 없다. `vehicle_id`는 클라이언트 인증서 SAN URI에서만 나오고
-// (SDD S-9), 차량이 메타데이터 `x-vehicle-id`로 보낸 값은 대조용 "주장"일 뿐이다.
-// 불일치하면 PERMISSION_DENIED로 스트림이 끊긴다.
-service Ingest {
-  // 양방향 스트림. 차량이 레코드를 밀고, 게이트웨이가 CACK을 돌려준다.
-  //
-  // 요구 메타데이터:
-  //   x-vehicle-id : 차량이 주장하는 ID. 인증서와 대조된다
-  //   x-boot-id    : 이 스트림을 여는 WAL 세션의 boot_id (ULID)
-  rpc Stream(stream IngestRecord) returns (stream Ack);
-
-  // The versioned RPC keeps typed clients isolated from gateways with the older wire contract.
-  rpc StreamTelemetry(stream IngestRecord) returns (stream Ack);
-}
-
-message IngestRecord {
-  // 차량별 단조 증가. WAL이 발급한다. 결번이 곧 유실이다.
-  uint64 seq = 1;
-
-  // WAL 프레임의 kind 바이트와는 값이 다르다. proto3는 enum 0을 UNSPECIFIED로
-  // 예약하므로 정렬시킬 수 없다. WAL의 온디스크 포맷은 이미 검증된 계약이라
-  // 기존 값을 유지하고 클라이언트가 한 곳에서 매핑한다
-  // — simulation/grpc_replay/grpc_transport.py 의 _KIND_TO_WIRE.
-  //
-  //   WAL 0 (SIGNAL)      → RECORD_KIND_SIGNAL      (1)
-  //   WAL 1 (SEGMENT_REF) → RECORD_KIND_SEGMENT_REF (2)
-  //   WAL 2 (PERCEPTION)  → RECORD_KIND_PERCEPTION  (3)
-  RecordKind kind = 2;
-
-  reserved 3;
-
-  oneof body {
-    VehicleSignal signal = 4;
-    PerceptionObject perception = 5;
-    SegmentRef segment_ref = 6;
-  }
-}
-
-// Shared by the MQTT batch, gRPC stream and Kafka record values.
+// Shared by MQTT batches and Kafka record values.
 message VehicleSignal {
   string scene_id = 1;
   string channel = 2;
@@ -153,18 +113,4 @@ message DlqEnvelope {
   optional string kind = 17;
   optional string stream_id = 18;
   optional int64 report_interval_ms = 19;
-}
-
-enum RecordKind {
-  // proto3 필수 zero value. 명시하지 않은 레코드는 거절된다.
-  RECORD_KIND_UNSPECIFIED = 0;
-  RECORD_KIND_SIGNAL = 1;
-  RECORD_KIND_SEGMENT_REF = 2;
-  RECORD_KIND_PERCEPTION = 3;
-}
-
-message Ack {
-  // 이 값 이하 seq는 전부 Kafka 쓰기(acks=all)가 성공했다.
-  // 차량은 여기까지 WAL을 커밋해도 안전하다.
-  uint64 ack_seq = 1;
 }

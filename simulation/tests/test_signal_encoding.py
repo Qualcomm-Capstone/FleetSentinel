@@ -7,28 +7,11 @@
 
 from __future__ import annotations
 
-import importlib.util
-from pathlib import Path
-
 import pytest
 
 from fleetsentinel_ingest.proto import ingest_pb2
 from fleetsentinel_ingest.telemetry_codec import encode_signal, protobuf_row
-
-REPO = Path(__file__).resolve().parents[2]
-
-
-def _load_shipper_module():
-    spec = importlib.util.spec_from_file_location(
-        "ship_to_gateway", REPO / "simulation" / "scripts" / "ship_to_gateway.py")
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    return m
-
-
-@pytest.fixture(scope="module")
-def mod():
-    return _load_shipper_module()
+from simulation.signal_encoding import signal_row
 
 
 class _Sig:
@@ -61,16 +44,16 @@ class TestSchemaShape:
 
 
 class TestEncoding:
-    def test_scalar_channel(self, mod):
-        row = mod._signal_row(_Sig("zoesensors", {
+    def test_scalar_channel(self):
+        row = signal_row(_Sig("zoesensors", {
             "brake_sensor": 0.1879, "steering_sensor": 0.1883, "throttle_sensor": 0.1209}))
         assert row["values_num"] == pytest.approx(
             {"brake_sensor": 0.1879, "steering_sensor": 0.1883, "throttle_sensor": 0.1209})
         assert row["values_vec"] == {} and row["values_str"] == {}
         assert _roundtrip(row)["channel"] == "zoesensors"
 
-    def test_vector_channel(self, mod):
-        row = mod._signal_row(_Sig("ms_imu", {
+    def test_vector_channel(self):
+        row = signal_row(_Sig("ms_imu", {
             "linear_accel": [-0.41, -0.48, 10.18],
             "q": [0.19, -0.009, -0.015, 0.98],
             "rotation_rate": [0.011, 0.027, 0.016]}))
@@ -79,8 +62,8 @@ class TestEncoding:
         back = _roundtrip(row)
         assert back["values_vec"]["q"] == pytest.approx([0.19, -0.009, -0.015, 0.98])
 
-    def test_mixed_channel_splits_by_type(self, mod):
-        row = mod._signal_row(_Sig("ego_pose", {
+    def test_mixed_channel_splits_by_type(self):
+        row = signal_row(_Sig("ego_pose", {
             "translation": [411.3, 1180.9, 0.0],
             "rotation": [0.57, -0.0017, 0.0118, -0.82],
             "lat": 1.2988, "lon": 103.7884,
@@ -90,23 +73,23 @@ class TestEncoding:
         assert row["values_str"] == {"location": "singapore-onenorth"}
         _roundtrip(row)
 
-    def test_int_widened_to_double(self, mod):
+    def test_int_widened_to_double(self):
         # 정수 필드도 double 맵에 들어간다. 2^53 안이라 무손실이어야 한다.
-        row = mod._signal_row(_Sig("vehicle_monitor", {
+        row = signal_row(_Sig("vehicle_monitor", {
             "battery_level": 91, "gear_position": 7, "odom": 2_147_483_647}))
         back = _roundtrip(row)
         assert back["values_num"]["battery_level"] == 91.0
         assert back["values_num"]["odom"] == 2_147_483_647.0
 
-    def test_none_becomes_absent_key(self, mod):
+    def test_none_becomes_absent_key(self):
         # lat/lon 변환 실패는 키 부재로 표현한다(§5.1).
-        row = mod._signal_row(_Sig("ego_pose", {"lat": None, "lon": None, "location": "x"}))
+        row = signal_row(_Sig("ego_pose", {"lat": None, "lon": None, "location": "x"}))
         assert "lat" not in row["values_num"] and "lon" not in row["values_num"]
         _roundtrip(row)
 
-    def test_log_time_equals_sensor_time_in_replay(self, mod):
+    def test_log_time_equals_sensor_time_in_replay(self):
         # 재생기에는 별도의 온보드 클럭이 없다. 실차량에서만 둘이 갈린다.
-        row = mod._signal_row(_Sig("zoesensors", {"brake_sensor": 0.1}))
+        row = signal_row(_Sig("zoesensors", {"brake_sensor": 0.1}))
         assert row["log_time"] == row["sensor_time"]
 
 

@@ -7,31 +7,6 @@ from typing import ClassVar as _ClassVar, Optional as _Optional, Union as _Union
 
 DESCRIPTOR: _descriptor.FileDescriptor
 
-class RecordKind(int, metaclass=_enum_type_wrapper.EnumTypeWrapper):
-    __slots__ = ()
-    RECORD_KIND_UNSPECIFIED: _ClassVar[RecordKind]
-    RECORD_KIND_SIGNAL: _ClassVar[RecordKind]
-    RECORD_KIND_SEGMENT_REF: _ClassVar[RecordKind]
-    RECORD_KIND_PERCEPTION: _ClassVar[RecordKind]
-RECORD_KIND_UNSPECIFIED: RecordKind
-RECORD_KIND_SIGNAL: RecordKind
-RECORD_KIND_SEGMENT_REF: RecordKind
-RECORD_KIND_PERCEPTION: RecordKind
-
-class IngestRecord(_message.Message):
-    __slots__ = ("seq", "kind", "signal", "perception", "segment_ref")
-    SEQ_FIELD_NUMBER: _ClassVar[int]
-    KIND_FIELD_NUMBER: _ClassVar[int]
-    SIGNAL_FIELD_NUMBER: _ClassVar[int]
-    PERCEPTION_FIELD_NUMBER: _ClassVar[int]
-    SEGMENT_REF_FIELD_NUMBER: _ClassVar[int]
-    seq: int
-    kind: RecordKind
-    signal: VehicleSignal
-    perception: PerceptionObject
-    segment_ref: SegmentRef
-    def __init__(self, seq: _Optional[int] = ..., kind: _Optional[_Union[RecordKind, str]] = ..., signal: _Optional[_Union[VehicleSignal, _Mapping]] = ..., perception: _Optional[_Union[PerceptionObject, _Mapping]] = ..., segment_ref: _Optional[_Union[SegmentRef, _Mapping]] = ...) -> None: ...
-
 class VehicleSignal(_message.Message):
     __slots__ = ("scene_id", "channel", "sensor_time", "log_time", "values_num", "values_vec", "values_str")
     class ValuesNumEntry(_message.Message):
@@ -246,9 +221,3 @@ class DlqEnvelope(_message.Message):
     stream_id: str
     report_interval_ms: int
     def __init__(self, original_payload: _Optional[bytes] = ..., error_class: _Optional[_Union[DlqEnvelope.ErrorClass, str]] = ..., error_detail: _Optional[str] = ..., source_subscription: _Optional[str] = ..., pipeline_step: _Optional[str] = ..., processing_time: _Optional[int] = ..., attempt: _Optional[int] = ..., format_version: _Optional[int] = ..., source_partition: _Optional[int] = ..., source_offset: _Optional[int] = ..., source_key: _Optional[bytes] = ..., source_headers: _Optional[_Iterable[_Union[DlqEnvelope.KafkaHeader, _Mapping]]] = ..., vehicle_id: _Optional[str] = ..., boot_id: _Optional[str] = ..., source_boot_id: _Optional[str] = ..., seq: _Optional[int] = ..., kind: _Optional[str] = ..., stream_id: _Optional[str] = ..., report_interval_ms: _Optional[int] = ...) -> None: ...
-
-class Ack(_message.Message):
-    __slots__ = ("ack_seq",)
-    ACK_SEQ_FIELD_NUMBER: _ClassVar[int]
-    ack_seq: int
-    def __init__(self, ack_seq: _Optional[int] = ...) -> None: ...

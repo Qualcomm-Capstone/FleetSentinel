@@ -1,4 +1,4 @@
-"""Shared native-channel adapter for the gRPC and MQTT replay paths."""
+"""Native-channel adapter for MQTT replay."""
 
 def signal_row(sig) -> dict:
     """ChannelSignal → Protobuf VehicleSignal (채널 네이티브).

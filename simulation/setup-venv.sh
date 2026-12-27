@@ -22,8 +22,7 @@ echo "[1/2] devkit + 도구 설치 (numpy<2가 함께 깔린다)"
   mcap==1.4.0 \
   python-ulid==4.0.1 \
   pytest==9.1.1 \
-  grpcio==1.83.0 \
-  grpcio-tools==1.83.0 \
+  'protobuf>=7.35.1,<8' \
   confluent-kafka==2.15.0 \
   paho-mqtt==2.1.0 boto3==1.43.93
 

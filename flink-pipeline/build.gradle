@@ -48,7 +48,7 @@ dependencies {
     testRuntimeOnly 'org.slf4j:slf4j-simple:2.0.13'
 }
 
-// Compile the same message definitions as the gateway, without generating gRPC stubs.
+// Compile the MQTT and Kafka message definitions shared with both Spring applications.
 sourceSets.main.proto {
     srcDir file('../contracts/proto')
     include 'ingest.proto'
