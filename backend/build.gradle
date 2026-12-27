@@ -53,6 +53,14 @@ configure(domains) {
     }
 }
 
+// Run the same boundary checks on each executable's own classpath.
+configure([project(':service-api'), project(':service-telemetry-ingestion')]) {
+    sourceSets.test.java.srcDir rootProject.file('src/test/java')
+    dependencies {
+        testImplementation 'com.tngtech.archunit:archunit:1.5.1'
+    }
+}
+
 configure([project(':module-telemetry-query'), project(':service-api')]) {
     // Kafka and ClickHouse request different providers of the same LZ4 capability.
     configurations.configureEach {
