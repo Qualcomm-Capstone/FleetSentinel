@@ -523,6 +523,8 @@ SQLite에 저장한 뒤 파일의 pin을 해제한다. `part_urls`는 현재 `up
 Flink 저장 잡은 Kafka 헤더와 형식을 검증한 뒤 `kind`에 맞춰 Protobuf를 읽는다. 격리 토픽의 기본값은 `telemetry.dlq`다. Kafka 값이
 유효한 메시지 바이트가 아니면 `PARSE_FAILURE`, 형식 헤더·종류·필수 식별자가 유효하지 않으면
 `SCHEMA_VALIDATION_FAILURE`, 값 검사가 실패하면 `BUSINESS_RULE_FAILURE`로 분류한다.
+`producer_origin` 또는 `payload_format`이 중복되거나 값이 null이면 원본 헤더를 보존한 채 격리한다.
+이 기록은 차량의 중복 제거 상태에 영향을 주지 않는다.
 `DlqEnvelope`의 `format_version`은 3이며 Kafka 헤더의 `payload_format`은 `protobuf-v1`이다.
 처리 단계·시각·오류를 원본 바이트, Kafka 토픽·파티션·오프셋·키, 순서를 보존한 헤더와 함께 기록한다.
 
@@ -555,8 +557,11 @@ nuScenes의 차량 신호와 물리 파일은 관측별 시각을 유지하고 �
 SQLite의 수신 시각을 기준으로 하고 원본 클립 구간과 MCAP 분석 파일의 선택은 발생 시각을 쓴다.
 최신 차량 위치는 유효 좌표를 포함한 `ego_pose`의 발생 시각으로 선택한다.
 
-Flink는 `history`를 실시간 경보에서 제외한다. MQTT 상태의 최신성·미수신 기준에는 보고 간격의
-세 배와 기존 설정 중 큰 값을 사용한다. 시간에 민감한 경보 입력은 발생 시각 역전도 걸러낸다.
+Flink는 `history`를 실시간 경보에서 제외한다. MQTT 차량 상태의 유효 시간은 보고 간격의 세 배와
+`MONITOR_STALE_MS` 중 큰 값이다. 발생 후 이 시간이 지난 신호는 복구 경보를 만들 수 없다.
+미수신 타이머는 마지막 유효 신호를 받은 시각부터 같은 시간만큼 기다린다.
+ODD 위치에는 별도의 위치 유효 시간(기본 5초)과 보고 간격의 세 배 중 큰 값을 적용한다.
+두 탐지기 모두 이전 관측보다 늦게 발생한 신호만 반영하고, 서버보다 5초 넘게 앞선 MQTT 관측은 제외한다.
 Webots 데모는 실행 시작 시각에 시뮬레이션 경과 시간을 더해 관측 시각을 만든다.
 획득 벽시계 시각은 라이브의 전송 지연 계산에 별도로 쓸 수 있다.
 [Flink 실시간 필터](../flink-pipeline/src/main/java/io/fleetsentinel/pipeline/model/Decoded.java) ·
@@ -571,10 +576,16 @@ Webots 데모는 실행 시작 시각에 시뮬레이션 경과 시간을 더해
 
 nuScenes의 `ego_pose.translation`은 지역 지도의 로컬 미터 좌표다. 원천의 자세 추정은
 2차원 평면을 사용하고 `z = 0`이다. Flink는 `translation`의 동쪽·북쪽 값과 `location`의
-지역 원점을 사용해 WGS84를 파생한다. Webots는 `values_str.source=webots`,
+지역 원점을 사용해 위경도를 구한다. [Flink의 변환 코드](../flink-pipeline/src/main/java/io/fleetsentinel/pipeline/geo/Enu.java)는
+Python과 같은 반지름 6,378,137 m의 구면을 사용하도록 GeographicLib의 편평률을 0으로 설정한다.
+Webots는 `values_str.source=webots`,
 `coordinate_reference=wgs84`인 `ego_pose`의 `values_num.lat`·`lon`을 범위 확인 후 사용한다.
 두 경로 모두 지도 좌표가 없거나 변환이 실패하면 원천 신호를 보존하고 지도 컬럼을 NULL로 둔다.
 GeoJSON의 위치 배열 순서는 `[lon, lat]`다.
+
+[ODD 경계](../flink-pipeline/src/main/java/io/fleetsentinel/pipeline/alert/GeoBounds.java)는 지역별로 위도와 경도의 최솟값과 최댓값을 지정한 직사각형이다.
+경계선과 꼭짓점은 구역 안으로 판정한다. 위치나 해당 지역의 경계가 없으면 이탈·복귀를 판정하지 않는다.
+
 [원점 정의](../simulation/nuscenes/geo.py) ·
 [Flink 좌표 변환](../flink-pipeline/src/main/java/io/fleetsentinel/pipeline/geo/SignalPosition.java)
 
@@ -616,7 +627,7 @@ mini 주석의 **23.1%**는 박스 안의 LiDAR 점 수가 0이다. 거리·가�
 | 신호 속도 | `vehicle_speed`가 있으면 유한한 0 이상 값 |
 | 신호 회전 | `rotation`, `q`, `orientation`의 4성분 벡터에 대해 유한한 노름과 `abs(norm - 1) ≤ 0.001` |
 | 객체 박스 | 폭·길이·높이가 양수이며 회전 쿼터니언에 같은 노름 기준 적용 |
-| 파일 참조 | 파일 크기·메시지 수가 양수, 체크섬 길이 64자, 종료 시각이 시작 시각 이상, 유효 상태값 |
+| 파일 참조 | 파일 크기·메시지 수가 양수, 체크섬은 ASCII 16진수 64자, 종료 시각이 시작 시각 이상, 유효 상태값 |
 | 완성 객체 | 클립 모듈의 전용 워커가 객체를 읽어 선언한 크기·SHA-256과 대조 |
 
 Flink 값 검사 실패는 `BUSINESS_RULE_FAILURE`로 기록한다. mini 조향각 범위는 §5.1의 원천
@@ -659,6 +670,11 @@ SQLite는 WAL 모드와 트랜잭션으로 수용·순번·ACK 기록을 처리�
 세 테이블의 엔진은 `ReplacingMergeTree(ingest_time)`, 정렬 키는 `(vehicle_id, boot_id, seq)`다.
 Flink는 기본 4,096개 시퀀스 창으로 재전송 중복을 줄이고, 복구 중 다시 적재된 레코드는
 조회 뷰의 `FINAL`에서 합친다. 신호·객체·클립을 조회하는 API는 이 뷰를 사용한다.
+
+`DEDUP_WINDOW`는 양의 2의 거듭제곱이고 `BATCH_SIZE`는 1 이상이어야 한다.
+창 크기를 바꿔 복구하면 키별 첫 입력에서 두 창에 공통으로 남은 수신 기록만 옮긴다.
+창을 넓혀도 이전 창에서 이미 밀려난 기록은 복원할 수 없어 재전송이 다시 통과할 수 있다.
+
 `dup_pressure`는 머지 전 중복 규모를 관찰하는 데 쓴다. `vehicle_progress`의 시퀀스 결번은
 신호 행만 세므로 동일 stream의 객체 순번도 결번에 포함한다. DDL에 선언한 신호 보존 기한은 발생 시각 기준 10년이다.
 [ClickHouse DDL](../infra/clickhouse/001-schema.sql) ·
@@ -743,8 +759,11 @@ Webots 원본의 `/signals/*`에는 위치·IMU·차량 상태를 JSON으로 적
 ### 10.1 좌표 변환
 
 mini 10장면의 좌표가 지도 범위에 들어왔고 거리 보존 오차는 0.014% 이하였다.
-ENU↔WGS84 왕복 오차는 검사 점에서 최대 0.024 mm, 원점 1 m 이내에서는 약 3 mm였다.
-Python과 Flink의 변환 결과를 624개 좌표에서 대조했다.
+기존 변환식의 ENU↔WGS84 왕복 오차는 검사 점에서 최대 0.024 mm, 원점 1 m 이내에서는 약 3 mm였다.
+
+현재 [Flink 좌표 회귀 테스트](../flink-pipeline/src/test/java/io/fleetsentinel/pipeline/geo/EnuParityTest.java)는
+Python 기준 좌표 624건과의 위경도 차이가 각각 10⁻⁹도 이내인지 확인한다.
+네 지도의 원점과 그 주변을 포함한 24개 지점에서 왕복 오차는 1 mm 미만이다.
 
 ### 10.2 원시 센서 파일 수
 
