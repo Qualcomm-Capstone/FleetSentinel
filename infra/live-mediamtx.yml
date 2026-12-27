@@ -2,7 +2,7 @@ logLevel: warn
 api: yes
 apiAddress: :9997
 authMethod: http
-authHTTPAddress: http://host.docker.internal:8095/internal/live/media-auth
+authHTTPAddress: http://host.docker.internal:8080/internal/live/media-auth
 authHTTPExclude:
   - action: api
 webrtc: yes

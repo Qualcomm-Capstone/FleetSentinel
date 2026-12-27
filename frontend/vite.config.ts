@@ -12,7 +12,8 @@ import { mockStreamPlugin } from "./server/mockStream";
 // **프론트 코드는 어느 쪽인지 모른다.** 경로(/api/...)와 응답 형태가 같아서
 // 여기 프록시만 바꾸면 된다 — 그게 API 를 목업 계약에 맞춘 이유다.
 const apiTarget = process.env.VITE_API;
-const liveTarget = process.env.VITE_LIVE_API || "http://127.0.0.1:8095";
+// 목업 모드에서만 시뮬레이터의 임시 관제 API를 별도로 연결한다.
+const demoTarget = process.env.VITE_LIVE_API || "http://127.0.0.1:8080";
 
 export default defineConfig({
   // Configuration comes from explicit process settings; do not load .env files.
@@ -22,22 +23,20 @@ export default defineConfig({
   plugins: [react(), ...(apiTarget ? [] : [mockStreamPlugin()])],
   server: {
     port: 5173,
-    proxy: {
-      "/api/live": { target: liveTarget, changeOrigin: true },
-      "/api/fleet": { target: liveTarget, changeOrigin: true },
-      ...(apiTarget ? {
-          "/api": {
-            target: apiTarget,
-            changeOrigin: true,
-            // SSE 는 응답을 버퍼링하면 안 된다 — 프록시가 모아뒀다 보내면
-            // 실시간이 아니게 된다.
-            configure: (proxy) => {
-              proxy.on("proxyRes", (proxyRes) => {
-                proxyRes.headers["cache-control"] = "no-cache";
-              });
-            },
-          },
-        } : {}),
+    proxy: apiTarget ? {
+      "/api": {
+        target: apiTarget,
+        changeOrigin: true,
+        configure: (proxy) => {
+          proxy.on("proxyRes", (response) => {
+            // 라이브 API의 no-store 정책을 유지한다.
+            response.headers["cache-control"] ??= "no-cache";
+          });
+        },
+      },
+    } : {
+      "/api/live": { target: demoTarget, changeOrigin: true },
+      "/api/fleet": { target: demoTarget, changeOrigin: true },
     },
   },
   build: {
