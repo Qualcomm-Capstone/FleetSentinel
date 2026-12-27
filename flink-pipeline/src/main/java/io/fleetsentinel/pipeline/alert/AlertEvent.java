@@ -36,10 +36,11 @@ public record AlertEvent(
             Severity severity,
             DecodedPosition position,
             long detectedAtMs,
-            String transitionId,
             String message) {
+        // 재처리해도 같은 경보가 되도록 서버의 탐지 시각은 ID에서 제외한다.
+        String eventId = position.vehicleId() + ":" + type + ":" + position.bootId() + ":" + position.seq();
         return new AlertEvent(
-                "%s:%s:%s".formatted(position.vehicleId(), type, transitionId),
+                eventId,
                 type,
                 severity,
                 position.vehicleId(),

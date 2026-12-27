@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.fleetsentinel.gateway.proto.VehicleSignal;
 import io.fleetsentinel.pipeline.alert.AlertEvent;
+import io.fleetsentinel.pipeline.alert.GeoBounds;
+import io.fleetsentinel.pipeline.alert.OddBoundaryFunction;
 import io.fleetsentinel.pipeline.alert.VehicleMonitorFunction;
 import io.fleetsentinel.pipeline.dedup.DedupFunction;
 import io.fleetsentinel.pipeline.model.Decoded;
@@ -111,33 +113,73 @@ class MqttContractTest {
         }
     }
 
-    @Test void historyAndStaleReplayAreNotLiveObservations() throws Exception {
-        assertThat(signal(envelope("history", "a", 0, 10000), 1000).liveAt(1100)).isFalse();
-        var status = signal(envelope("status", "b", 0, 10000), 1000);
-        assertThat(status.liveAt(1100)).isTrue();
-        assertThat(status.liveAt(40000)).isFalse();
-        assertThat(status.liveAt(-10000)).isFalse();
+    @Test void invalidReportingIntervalIsRejected() {
         assertThatThrownBy(() -> envelope("status", "b", 0, 999999)).isInstanceOf(IllegalArgumentException.class);
     }
 
-    @Test void watchdogRespectsLowFrequencyReportingAndIgnoresHistory() throws Exception {
-        try (var h = new KeyedOneInputStreamOperatorTestHarness<>(
-                new KeyedProcessOperator<>(new VehicleMonitorFunction(3000, 2000)), Decoded::vehicleId, Types.STRING)) {
-            h.open(); h.setProcessingTime(1000);
-            h.processElement(new StreamRecord<>(signal(envelope("status", "a", 0, 10000), 1000)));
-            h.setProcessingTime(6000);
+    private static KeyedOneInputStreamOperatorTestHarness<String, Decoded, AlertEvent> monitorHarness(long staleAfterMs)
+            throws Exception {
+        return new KeyedOneInputStreamOperatorTestHarness<>(
+                new KeyedProcessOperator<>(new VehicleMonitorFunction(3_000, staleAfterMs)), Decoded::vehicleId, Types.STRING);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"2000,500,2000", "5000,500,5000", "10000,500,10000", "2000,10000,30000"})
+    void recoveryAndTimeoutUseTheSameFreshnessLimit(long timeoutMs, int intervalMs, long freshnessMs)
+            throws Exception {
+        try (var h = monitorHarness(timeoutMs)) {
+            h.open();
+            h.setProcessingTime(1_000);
+            h.processElement(new StreamRecord<>(signal(envelope("status", "a", 0, intervalMs), 1_000)));
+            long deadline = 1_000 + freshnessMs;
+            h.setProcessingTime(deadline - 1);
+            h.processElement(new StreamRecord<>(signal(envelope("history", "b", 0, intervalMs), deadline - 1)));
             assertThat(h.extractOutputValues()).isEmpty();
-            h.setProcessingTime(30000);
-            h.processElement(new StreamRecord<>(signal(envelope("history", "b", 0, 10000), 29000)));
-            h.setProcessingTime(31000);
+            h.setProcessingTime(deadline);
+            assertThat(h.extractOutputValues()).extracting(AlertEvent::type).containsExactly(AlertEvent.Type.TELEMETRY_STALE);
+
+            // 유효 시간이 정확히 지난 기록은 복구시킬 수 없고 1ms 더 최근의 기록은 유효하다.
+            h.setProcessingTime(deadline + 1_000);
+            h.processElement(new StreamRecord<>(signal(envelope("status", "a", 1, intervalMs), 2_000)));
+            h.processElement(new StreamRecord<>(signal(envelope("status", "a", 2, intervalMs), 2_001)));
+            assertThat(h.extractOutputValues()).extracting(AlertEvent::sourceSeq).containsExactly(0L, 2L);
             assertThat(h.extractOutputValues()).extracting(AlertEvent::type)
-                    .containsExactly(AlertEvent.Type.TELEMETRY_STALE);
+                    .containsExactly(AlertEvent.Type.TELEMETRY_STALE, AlertEvent.Type.TELEMETRY_RECOVERED);
+        }
+    }
+
+    @Test
+    void futureClockToleranceIsIndependentOfTheReportingInterval() throws Exception {
+        try (var h = monitorHarness(10_000)) {
+            h.open();
+            h.setProcessingTime(1_000);
+            h.processElement(new StreamRecord<>(signal(envelope("status", "a", 1, 10_000), 6_001)));
+            h.processElement(new StreamRecord<>(signal(envelope("status", "a", 2, 10_000), 6_000)));
+            h.setProcessingTime(31_000);
+            assertThat(h.extractOutputValues()).extracting(AlertEvent::sourceSeq).containsExactly(2L);
+        }
+    }
+
+    @Test
+    void oddUsesItsOwnLocationFreshnessForIncomingPositions() throws Exception {
+        var detector = new OddBoundaryFunction(Map.of("test", new GeoBounds(1, 2, 3, 4)), 30_000, 2_000);
+        try (var h = new KeyedOneInputStreamOperatorTestHarness<>(
+                new KeyedProcessOperator<>(detector), Decoded::vehicleId, Types.STRING)) {
+            h.open();
+            h.setProcessingTime(6_000);
+            var pose = VehicleSignal.newBuilder().setChannel("ego_pose").putValuesStr("location", "test");
+            var stale = TelemetryRecordMapper.signal(envelope("status", "a", 1, 500),
+                    pose.setSensorTime(2_000_000).build(), 2.1, 3.5);
+            var fresh = TelemetryRecordMapper.signal(envelope("status", "a", 2, 500),
+                    pose.setSensorTime(4_001_000).build(), 2.1, 3.5);
+            h.processElement(new StreamRecord<>(stale));
+            h.processElement(new StreamRecord<>(fresh));
+            assertThat(h.extractOutputValues()).extracting(AlertEvent::sourceSeq).containsExactly(2L);
         }
     }
 
     @Test void streamSwitchPreservesStopContinuityButSourceRestartResetsIt() throws Exception {
-        try (var h = new KeyedOneInputStreamOperatorTestHarness<>(
-                new KeyedProcessOperator<>(new VehicleMonitorFunction(3000, 5000)), Decoded::vehicleId, Types.STRING)) {
+        try (var h = monitorHarness(5_000)) {
             h.open(); h.setProcessingTime(1000);
             h.processElement(new StreamRecord<>(signal(envelope("status", "storage-status", 0, 1000), 1000, 0)));
             h.setProcessingTime(4000);
@@ -158,14 +200,12 @@ class MqttContractTest {
 
     @Test void sourceBootContinuitySurvivesCheckpointRestore() throws Exception {
         org.apache.flink.runtime.checkpoint.OperatorSubtaskState snapshot;
-        try (var h = new KeyedOneInputStreamOperatorTestHarness<>(
-                new KeyedProcessOperator<>(new VehicleMonitorFunction(3000, 5000)), Decoded::vehicleId, Types.STRING)) {
+        try (var h = monitorHarness(5_000)) {
             h.open(); h.setProcessingTime(1000);
             h.processElement(new StreamRecord<>(signal(envelope("status", "storage-status", 0, 1000), 1000, 0)));
             snapshot = h.snapshot(1, 1000);
         }
-        try (var h = new KeyedOneInputStreamOperatorTestHarness<>(
-                new KeyedProcessOperator<>(new VehicleMonitorFunction(3000, 5000)), Decoded::vehicleId, Types.STRING)) {
+        try (var h = monitorHarness(5_000)) {
             h.initializeState(snapshot); h.open(); h.setProcessingTime(4000);
             h.processElement(new StreamRecord<>(signal(envelope("event", "storage-event", 0, 1000), 4000, 0)));
             assertThat(h.extractOutputValues()).extracting(AlertEvent::type)

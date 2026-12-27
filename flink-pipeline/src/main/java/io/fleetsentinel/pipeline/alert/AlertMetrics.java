@@ -10,6 +10,7 @@ final class AlertMetrics {
     private final EnumMap<Decoded.SkipReason, Counter> skipped = new EnumMap<>(Decoded.SkipReason.class);
 
     AlertMetrics(MetricGroup parent) {
+        // 차량 ID 대신 경보 종류와 제외 사유별로 집계해 차량 수가 늘어도 지표 개수는 일정하다.
         var group = parent.addGroup("flow");
         for (var type : AlertEvent.Type.values()) {
             transitions.put(type, group.addGroup("type", type.name()).counter("transitions"));
@@ -19,8 +20,7 @@ final class AlertMetrics {
         }
     }
 
-    boolean skip(Decoded value, long now) {
-        var reason = value.skipReason(now);
+    boolean skip(Decoded.SkipReason reason) {
         if (reason == null) return false;
         skipped.get(reason).inc();
         return true;

@@ -9,6 +9,7 @@ import lombok.experimental.Accessors;
 @Accessors(fluent = true)
 public final class Decoded implements Serializable {
     private static final long serialVersionUID = 1L;
+    private static final long MAX_FUTURE_SKEW_MS = 5_000;
     public enum Kind { SIGNAL, PERCEPTION, SEGMENT }
 
     private final String vehicleId;
@@ -32,6 +33,8 @@ public final class Decoded implements Serializable {
     }
 
     public boolean mqtt() { return streamId != null && !"legacy".equals(streamId); }
+
+    // MQTT의 seq는 기록 세대와 스트림 안에서만 고유하다. 기존 저장 데이터는 차량 키를 그대로 쓴다.
     public String dedupKey() {
         return mqtt() ? vehicleId + "\u0000" + bootId + "\u0000" + streamId : vehicleId;
     }
@@ -46,27 +49,20 @@ public final class Decoded implements Serializable {
         return data.eventTime().toEpochMilli();
     }
 
-    public long freshnessMs(long legacyDefault) {
-        return Math.max(legacyDefault, reportIntervalMs * 3);
-    }
-
-    /** history는 저장 전용이다. 실시간 관측의 시각에는 차량·서버 간 시계 동기화가 필요하다. */
-    public boolean liveAt(long nowMs) {
-        return skipReason(nowMs) == null;
+    public long freshnessMs(long minimumMs) {
+        // 저빈도 차량은 다음 세 번의 보고 기회가 지날 때까지 기다린다.
+        return Math.max(minimumMs, reportIntervalMs * 3);
     }
 
     public enum SkipReason { history, expired, future, out_of_order }
 
-    public SkipReason skipReason(long nowMs) {
+    public SkipReason skipReason(long nowMs, long freshnessMs) {
         if ("history".equals(streamId)) return SkipReason.history;
-        if (streamId == null || "legacy".equals(streamId)) return null;
+        if (!mqtt()) return null;
         long age = nowMs - eventTimeMillis();
-        if (age < -5_000) return SkipReason.future;
-        return age >= freshnessMs(5_000) ? SkipReason.expired : null;
-    }
-
-    public boolean isEgoPose() {
-        return data instanceof TelemetryData.Signal signal && "ego_pose".equals(signal.channel());
+        // 차량 시계가 서버보다 앞설 때 허용하는 오차는 보고 주기와 무관하다.
+        if (age < -MAX_FUTURE_SKEW_MS) return SkipReason.future;
+        return age >= freshnessMs ? SkipReason.expired : null;
     }
 
     public boolean isVehicleMonitor() {
@@ -83,10 +79,5 @@ public final class Decoded implements Serializable {
 
     public String signalLocation() {
         return signalString("location");
-    }
-
-    public int numLidarPoints() {
-        if (data instanceof TelemetryData.Perception perception) return perception.numLidarPoints();
-        throw new IllegalStateException("객체 메타데이터 레코드가 아니다: " + kind());
     }
 }

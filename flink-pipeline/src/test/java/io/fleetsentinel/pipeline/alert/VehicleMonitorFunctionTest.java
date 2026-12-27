@@ -1,11 +1,11 @@
 package io.fleetsentinel.pipeline.alert;
 
-import io.fleetsentinel.gateway.proto.VehicleSignal;
-import io.fleetsentinel.pipeline.source.TelemetryRecordMapper;
-
 import static org.assertj.core.api.Assertions.assertThat;
+
+import io.fleetsentinel.gateway.proto.VehicleSignal;
 import io.fleetsentinel.pipeline.model.Decoded;
 import io.fleetsentinel.pipeline.model.Envelope;
+import io.fleetsentinel.pipeline.source.TelemetryRecordMapper;
 import java.util.Map;
 import org.apache.flink.api.common.typeinfo.Types;
 import org.apache.flink.streaming.api.operators.KeyedProcessOperator;
@@ -99,6 +99,25 @@ class VehicleMonitorFunctionTest {
             restored.processElement(new StreamRecord<>(snapshot("v1", 5, 5_000, 0, 0, 1)));
             assertThat(restored.extractOutputValues()).extracting(AlertEvent::type)
                     .containsExactly(AlertEvent.Type.UNPLANNED_STOP);
+        }
+    }
+
+    @Test
+    void aLongGapEndsThePreviousStopAndStartsANewIntervalAtTheNextObservation() throws Exception {
+        try (var h = harness()) {
+            h.open();
+            h.setProcessingTime(1_000);
+            for (int i = 1; i <= 4; i++) {
+                h.processElement(new StreamRecord<>(snapshot("v1", i, i * 1_000, 0, 0, 1)));
+            }
+            for (int i = 5; i <= 8; i++) {
+                h.processElement(new StreamRecord<>(snapshot("v1", i, 10_000 + i * 1_000, 0, 0, 1)));
+            }
+            h.setProcessingTime(3_000);
+            assertThat(h.extractOutputValues()).extracting(AlertEvent::type).containsExactly(
+                    AlertEvent.Type.UNPLANNED_STOP, AlertEvent.Type.STOP_CLEARED,
+                    AlertEvent.Type.UNPLANNED_STOP, AlertEvent.Type.STOP_CLEARED, AlertEvent.Type.TELEMETRY_STALE);
+            assertThat(h.extractOutputValues()).extracting(AlertEvent::sourceSeq).containsExactly(4L, 5L, 8L, 8L, 8L);
         }
     }
 
