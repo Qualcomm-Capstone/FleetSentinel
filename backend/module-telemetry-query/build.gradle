@@ -1,0 +1,15 @@
+dependencies {
+    implementation 'org.springframework.boot:spring-boot-starter-web'
+    implementation 'org.springframework.boot:spring-boot-starter-validation'
+    implementation 'org.springframework.boot:spring-boot-starter-kafka'
+    implementation 'org.springframework:spring-jdbc'
+    runtimeOnly 'com.clickhouse:clickhouse-jdbc:0.9.0:all'
+
+    testImplementation 'org.springframework.boot:spring-boot-starter-webmvc-test'
+    testImplementation 'org.testcontainers:testcontainers'
+}
+
+tasks.named('integrationTest') {
+    systemProperty 'clickhouse.test.url', providers.gradleProperty('clickhouseTestUrl').orElse('').get()
+    systemProperty 'clickhouse.test.schema', rootProject.file('../infra/clickhouse/001-schema.sql').absolutePath
+}

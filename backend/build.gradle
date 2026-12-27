@@ -35,6 +35,49 @@ subprojects {
     }
 }
 
+// Domain libraries share the Boot version, but only the two service projects build Boot JARs.
+def domains = subprojects.findAll { it.name.startsWith('module-') }
+configure(domains) {
+    apply plugin: 'java-library'
+    apply plugin: 'io.spring.dependency-management'
+
+    dependencyManagement {
+        imports { mavenBom org.springframework.boot.gradle.plugin.SpringBootPlugin.BOM_COORDINATES }
+    }
+
+    dependencies {
+        testImplementation 'org.springframework.boot:spring-boot-starter-test'
+        testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+    }
+}
+
+configure([project(':module-telemetry-query'), project(':service-api')]) {
+    // Kafka and ClickHouse request different providers of the same LZ4 capability.
+    configurations.configureEach {
+        resolutionStrategy.capabilitiesResolution.withCapability('org.lz4:lz4-java') {
+            selectHighestVersion()
+        }
+    }
+}
+
+configure([project(':module-telemetry-query'), project(':service-api')]) { p ->
+    def unit = p.tasks.named('test') { exclude '**/*IT.class' }
+    def integration = p.tasks.register('integrationTest', Test) {
+        group = 'verification'
+        description = "Runs ${p.name} integration tests against disposable services."
+        testClassesDirs = p.sourceSets.test.output.classesDirs
+        classpath = p.sourceSets.test.runtimeClasspath
+        include '**/*IT.class'
+        outputs.upToDateWhen { false }
+        shouldRunAfter unit
+    }
+    p.tasks.named('check') { dependsOn integration }
+}
+
+project(':service-api').tasks.named('check') {
+    dependsOn domains.collect { it.tasks.named('check') }
+}
+
 tasks.named('wrapper') {
     gradleVersion = '8.14.4'
     distributionType = Wrapper.DistributionType.BIN
