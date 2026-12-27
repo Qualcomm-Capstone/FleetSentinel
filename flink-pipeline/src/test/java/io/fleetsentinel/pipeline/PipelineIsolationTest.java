@@ -46,6 +46,8 @@ class PipelineIsolationTest {
         assertThat(env.getCheckpointConfig().getMinPauseBetweenCheckpoints()).isEqualTo(3_000);
         var graph = env.getStreamGraph();
         assertThat(graph.getSourceIDs()).hasSize(1);
+        assertThat(graph.getStreamNodes()).extracting(StreamNode::getTransformationUID)
+                .contains("kafka-source", "dedup", "clickhouse", "dlq");
         assertThat(graph.getStreamingPlanAsJSON())
                 .contains("kafka-storage-input", "dedup", "clickhouse", "dlq")
                 .doesNotContain("alerts-kafka", "odd-boundary", "vehicle-monitor");

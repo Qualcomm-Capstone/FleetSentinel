@@ -12,7 +12,9 @@ import io.fleetsentinel.pipeline.model.Decoded;
 import io.fleetsentinel.pipeline.model.Envelope;
 import io.fleetsentinel.pipeline.source.TelemetryRecordMapper;
 import java.lang.reflect.Proxy;
+import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.SQLException;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.LinkedHashMap;
@@ -24,7 +26,7 @@ import org.apache.flink.api.common.ExecutionConfig;
 import org.apache.flink.api.common.typeinfo.TypeInformation;
 import org.apache.flink.core.memory.DataInputDeserializer;
 import org.apache.flink.core.memory.DataOutputSerializer;
-import org.apache.flink.streaming.api.operators.StreamSink;
+import org.apache.flink.streaming.runtime.operators.sink.SinkWriterOperatorFactory;
 import org.apache.flink.streaming.util.OneInputStreamOperatorTestHarness;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -111,10 +113,7 @@ class ClickHouseInsertTest {
         }
         // FINAL 뷰에서는 중복이 가려지므로 종료 시 재삽입 여부는 원본 테이블로 확인한다.
         assertThat(signalCount(url, vehicle)).isEqualTo(1);
-        var properties = new Properties();
-        properties.setProperty("user", "fleet");
-        properties.setProperty("password", "fleet");
-        try (var connection = new com.clickhouse.jdbc.ClickHouseDriver().connect(url, properties);
+        try (var connection = testConnection(url);
              var statement = connection.createStatement()) {
             // RowBinary를 읽을 때 값이 밀리지 않도록 실제 테이블과 INSERT의 컬럼 순서를 비교한다.
             for (var insert : ClickHouseInsert.values()) {
@@ -202,8 +201,10 @@ class ClickHouseInsertTest {
 
             harness.setProcessingTime(2000);
             harness.processElement(signalRow(vehicle, 3), 0);
-            harness.snapshot(1, 2000);
+            // Sink V2는 체크포인트 배리어를 전달하기 전에 미저장 행을 쓴다.
+            harness.prepareSnapshotPreBarrier(1);
             assertThat(signalCount(url, vehicle)).isEqualTo(3);
+            harness.snapshot(1, 2000);
             harness.setProcessingTime(2250);
             harness.processElement(signalRow(vehicle, 4), 0);
             harness.setProcessingTime(2500);
@@ -237,10 +238,34 @@ class ClickHouseInsertTest {
         }
     }
 
-    private static OneInputStreamOperatorTestHarness<Decoded, Object> sinkHarness(String url, int batchSize)
+    @Test
+    @EnabledIfEnvironmentVariable(named = "RUN_CLICKHOUSE_INTEGRATION", matches = "1")
+    void endOfInputFlushesTheLastRowOnlyOnce() throws Exception {
+        String url = System.getenv("CLICKHOUSE_TEST_URL");
+        String vehicle = "end-input-" + UUID.randomUUID();
+        SignalWrites beforeClose;
+        try (var harness = sinkHarness(url, 2)) {
+            harness.open();
+            harness.processElement(signalRow(vehicle, 1), 0);
+            assertThat(signalCount(url, vehicle)).isZero();
+            harness.endInput();
+            beforeClose = signalWrites(url, vehicle);
+            assertThat(beforeClose.count()).isEqualTo(1);
+        }
+        assertThat(signalWrites(url, vehicle)).isEqualTo(beforeClose);
+    }
+
+    private static OneInputStreamOperatorTestHarness<Decoded, ?> sinkHarness(String url, int batchSize)
             throws Exception {
         var sink = new ClickHouseSink(url, "fleet", "fleet", batchSize);
-        return new OneInputStreamOperatorTestHarness<>(new StreamSink<>(sink));
+        return new OneInputStreamOperatorTestHarness<>(new SinkWriterOperatorFactory<>(sink));
+    }
+
+    private static Connection testConnection(String url) throws SQLException {
+        var properties = new Properties();
+        properties.setProperty("user", "fleet");
+        properties.setProperty("password", "fleet");
+        return new com.clickhouse.jdbc.Driver().connect(url, properties);
     }
 
     private static Decoded signalRow(String vehicle, long seq) {
@@ -257,7 +282,7 @@ class ClickHouseInsertTest {
     private static SignalWrites signalWrites(String url, String vehicle) throws Exception {
         String sql = "SELECT count(), max(toUnixTimestamp64Micro(ingest_time)) "
                 + "FROM fleet.signals_raw WHERE vehicle_id = ?";
-        try (var conn = java.sql.DriverManager.getConnection(url, "fleet", "fleet");
+        try (var conn = testConnection(url);
              var stmt = conn.prepareStatement(sql)) {
             stmt.setString(1, vehicle);
             try (var result = stmt.executeQuery()) {

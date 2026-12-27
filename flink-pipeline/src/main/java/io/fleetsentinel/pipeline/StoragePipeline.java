@@ -30,6 +30,6 @@ public final class StoragePipeline {
                 parameters.getRequired("clickhouse-user"),
                 parameters.getRequired("clickhouse-password"),
                 parameters.getInt("batch-size"));
-        return observations.addSink(sink).name("clickhouse").uid("clickhouse");
+        return observations.sinkTo(sink).name("clickhouse").uid("clickhouse");
     }
 }
